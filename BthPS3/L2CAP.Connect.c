@@ -39,6 +39,8 @@
 #include "L2CAP.Connect.tmh"
 #include "BthPS3ETW.h"
 
+#define REMOTE_NAME_RETRY_DELAY_MS 250
+
  //
  // Incoming connection request, prepare and send response
  // 
@@ -46,7 +48,8 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS
 L2CAP_PS3_HandleRemoteConnect(
     _In_ PBTHPS3_SERVER_CONTEXT DevCtx,
-    _In_ PINDICATION_PARAMETERS ConnectParams
+    _In_ PINDICATION_PARAMETERS ConnectParams,
+    _In_ BOOLEAN IsNameRetry
 )
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
@@ -70,7 +73,10 @@ L2CAP_PS3_HandleRemoteConnect(
     // profile driver at all; distinguishes "never arrived" from any later
     // rejection/failure for diagnostics.
     // 
-    EventWriteRemoteConnectReceived(NULL, ConnectParams->BtAddress, psm);
+    if (!IsNameRetry)
+    {
+        EventWriteRemoteConnectReceived(NULL, ConnectParams->BtAddress, psm);
+    }
 
     //
     // (Try to) refresh settings from registry
@@ -88,6 +94,13 @@ L2CAP_PS3_HandleRemoteConnect(
 
     if (NT_SUCCESS(status))
     {
+        // A newer connection for this address won the race while this
+        // initial Control request was deferred. Leave its channels intact.
+        if (IsNameRetry)
+        {
+            BthPS3_PDO_RundownRelease(pPdoCtx);
+            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+        }
         pdoRundownHeld = TRUE;
     }
 
@@ -115,6 +128,24 @@ L2CAP_PS3_HandleRemoteConnect(
             );
 
             EventWriteRemoteDeviceName(NULL, ConnectParams->BtAddress, remoteName);
+
+            // BTHport can publish the address before its HCI name request
+            // completes. Defer this indication once, before accepting or
+            // denying it. Return to BTHport so its name request can proceed.
+            if (psm == PSM_DS3_HID_CONTROL && !IsNameRetry && remoteName[0] == '\0')
+            {
+                const ULONGLONG dueTime = KeQueryInterruptTime() +
+                    WDF_ABS_TIMEOUT_IN_MS(REMOTE_NAME_RETRY_DELAY_MS);
+                status = BthPS3_QueueRemoteConnect(DevCtx, ConnectParams, dueTime);
+                if (NT_SUCCESS(status))
+                {
+                    return STATUS_PENDING;
+                }
+
+                EventWriteRemoteConnectDispatchFailed(NULL, ConnectParams->BtAddress,
+                    psm, KeGetCurrentIrql(), status);
+                goto deviceIdentified; // Apply the usual unknown-device policy.
+            }
         }
         else
         {

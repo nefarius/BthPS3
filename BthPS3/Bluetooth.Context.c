@@ -184,6 +184,11 @@ BthPS3_ServerContextInit(
 		WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
 		attributes.ParentObject = Device;
 
+		if (!NT_SUCCESS(status = WdfWaitLockCreate(&attributes, &Context->AdmissionLock)))
+		{
+			break;
+		}
+
 		WDF_TIMER_CONFIG_INIT(&timerCfg, BthPS3_EnablePatchEvtWdfTimer);
 
 		if (!NT_SUCCESS(status = WdfTimerCreate(

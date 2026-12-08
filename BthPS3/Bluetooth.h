@@ -125,6 +125,9 @@ typedef struct _BTHPS3_SERVER_CONTEXT
 	// Bounded queue for delayed remote-name lookups on this server.
 	DMFMODULE NameRetryWorkItemModule;
 
+	// Serializes admission from address lookup through filter policy or PDO publication.
+	WDFWAITLOCK AdmissionLock;
+
 	//
 	// Artificial HID Control PSM
 	// 

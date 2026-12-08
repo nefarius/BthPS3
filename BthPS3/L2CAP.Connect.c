@@ -78,10 +78,9 @@ L2CAP_PS3_HandleRemoteConnect(
         EventWriteRemoteConnectReceived(NULL, ConnectParams->BtAddress, psm);
     }
 
-    //
-    // (Try to) refresh settings from registry
-    // 
-    (void)BthPS3_SettingsContextInit(DevCtx);
+    // All passive and queued connects enter here. The retry delay takes place
+    // before acquiring this lock. ClientsLock remains local to PDO operations.
+    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
 
     //
     // Look for an existing connection object and reuse that
@@ -99,10 +98,12 @@ L2CAP_PS3_HandleRemoteConnect(
         if (IsNameRetry)
         {
             BthPS3_PDO_RundownRelease(pPdoCtx);
-            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+            goto denyAdmission;
         }
         pdoRundownHeld = TRUE;
     }
+
+    (void)BthPS3_SettingsContextInit(DevCtx);
 
     //
     // This device apparently isn't connected, allocate new object
@@ -139,6 +140,7 @@ L2CAP_PS3_HandleRemoteConnect(
                 status = BthPS3_QueueRemoteConnect(DevCtx, ConnectParams, dueTime);
                 if (NT_SUCCESS(status))
                 {
+                    WdfWaitLockRelease(DevCtx->AdmissionLock);
                     return STATUS_PENDING;
                 }
 
@@ -160,7 +162,7 @@ L2CAP_PS3_HandleRemoteConnect(
             //
             // Name couldn't be resolved, drop connection
             // 
-            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+            goto denyAdmission;
         }
 
         //
@@ -307,7 +309,7 @@ L2CAP_PS3_HandleRemoteConnect(
             //
             // Unsupported device, drop connection
             // 
-            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+            goto denyAdmission;
         }
 
         //
@@ -326,7 +328,7 @@ L2CAP_PS3_HandleRemoteConnect(
                 "ClientConnections_CreateAndInsert failed with status %!STATUS!", 
                 status
             );
-            goto exit;
+            goto admissionFailed;
         }
 
         pdoRundownHeld = TRUE;
@@ -335,7 +337,7 @@ L2CAP_PS3_HandleRemoteConnect(
     if (pPdoCtx == NULL)
     {
         status = STATUS_INSUFFICIENT_RESOURCES;
-        goto exit;
+        goto admissionFailed;
     }
 
     //
@@ -353,8 +355,26 @@ L2CAP_PS3_HandleRemoteConnect(
         break;
     default:
         status = STATUS_INVALID_PARAMETER;
-        goto exit;
+        goto admissionFailed;
     }
+
+    // Reserve this channel before touching its reusable request or BRB.
+    // A competing Control indication can arrive after a retry has published its PDO.
+    if (channel->CallbackContext != NULL &&
+        InterlockedCompareExchange(&channel->CallbackContext->BthportOwnsRegistration, 0, 0) != 0)
+    {
+        BthPS3_PDO_RundownRelease(pPdoCtx);
+        goto denyAdmission;
+    }
+
+    if (channel->CallbackContext == NULL ||
+        !BthPS3_L2CAP_CallbackContextArmRegistration(channel->CallbackContext))
+    {
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto admissionFailed;
+    }
+    registrationArmed = TRUE;
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
 
     channel->ChannelHandle = ConnectParams->ConnectionHandle;
     brbAsyncRequest = channel->ConnectDisconnectRequest;
@@ -411,23 +431,10 @@ L2CAP_PS3_HandleRemoteConnect(
     // per-channel allocation that outlives the PDO; ReferenceObject is the
     // long-lived server FDO so BTHport does not pin the child PDO.
     //
-    if (channel->CallbackContext == NULL)
-    {
-        status = STATUS_INVALID_DEVICE_STATE;
-        goto exit;
-    }
-
     brb->CallbackFlags = CALLBACK_DISCONNECT | CALLBACK_CONFIG_QOS;
     brb->Callback = &L2CAP_PS3_ConnectionIndicationCallback;
     brb->CallbackContext = channel->CallbackContext;
     brb->ReferenceObject = (PVOID)WdfDeviceWdmGetDeviceObject(DevCtx->Header.Device);
-
-    if (!BthPS3_L2CAP_CallbackContextArmRegistration(channel->CallbackContext))
-    {
-        status = STATUS_INVALID_DEVICE_STATE;
-        goto exit;
-    }
-    registrationArmed = TRUE;
 
     if (!NT_SUCCESS(status = BthPS3_PDO_RundownAcquire(pPdoCtx)))
     {
@@ -510,4 +517,12 @@ exit:
     FuncExit(TRACE_L2CAP, "status=%!STATUS!", status);
 
     return status;
+
+denyAdmission:
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+    return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+
+admissionFailed:
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+    goto exit;
 }

@@ -40,6 +40,26 @@
 #include "BthPS3ETW.h"
 
 
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+BthPS3_QueueRemoteConnect(
+	_In_ PBTHPS3_SERVER_CONTEXT Server,
+	_In_ PINDICATION_PARAMETERS Parameters,
+	_In_ ULONGLONG NameRetryDueTime
+)
+{
+	BTHPS3_QWI_CONTEXT qwi = { 0 };
+	qwi.IndicationCode = IndicationRemoteConnect;
+	qwi.IndicationParameters = *Parameters;
+	qwi.Server = Server;
+	qwi.NameRetryDueTime = NameRetryDueTime;
+
+	const DMFMODULE queue = NameRetryDueTime != 0
+		? Server->NameRetryWorkItemModule
+		: Server->Header.QueuedWorkItemModule;
+	return DMF_QueuedWorkItem_Enqueue(queue, &qwi, sizeof(qwi));
+}
+
  //
  // Gets invoked by parent bus if there's work for our driver
  // 
@@ -79,7 +99,7 @@ BthPS3_IndicationCallback(
 			//
 			// Main entry point for a new connection, decides if valid etc.
 			// 
-			L2CAP_PS3_HandleRemoteConnect(devCtx, Parameters);
+			L2CAP_PS3_HandleRemoteConnect(devCtx, Parameters, FALSE);
 
 			break;
 		}
@@ -94,16 +114,7 @@ BthPS3_IndicationCallback(
 			KeGetCurrentIrql()
 		);
 
-		BTHPS3_QWI_CONTEXT qwi;
-		qwi.IndicationCode = Indication;
-		qwi.IndicationParameters = *Parameters;
-		qwi.Server = devCtx;
-
-		if (!NT_SUCCESS(status = DMF_QueuedWorkItem_Enqueue(
-			devCtx->Header.QueuedWorkItemModule,
-			&qwi,
-			sizeof(BTHPS3_QWI_CONTEXT)
-		)))
+		if (!NT_SUCCESS(status = BthPS3_QueueRemoteConnect(devCtx, Parameters, 0)))
 		{
 			TraceError(
 				TRACE_BTH,

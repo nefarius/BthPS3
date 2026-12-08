@@ -374,10 +374,22 @@ BthPS3_EvtQueuedWorkItemHandler(
 	switch (pCtx->IndicationCode)
 	{
 	case IndicationRemoteConnect:
+		if (pCtx->NameRetryDueTime != 0)
+		{
+			// Only the passive worker waits. Time spent in the queue counts
+			// towards the delay, including time queued behind another retry.
+			LARGE_INTEGER delay;
+			delay.QuadPart = (LONGLONG)KeQueryInterruptTime() - (LONGLONG)pCtx->NameRetryDueTime;
+			if (delay.QuadPart < 0)
+			{
+				(void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+			}
+		}
 
 		(void)L2CAP_PS3_HandleRemoteConnect(
 			pCtx->Server,
-			&pCtx->IndicationParameters
+			&pCtx->IndicationParameters,
+			pCtx->NameRetryDueTime != 0
 		);
 
 		break;

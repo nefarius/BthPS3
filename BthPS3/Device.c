@@ -590,5 +590,14 @@ DmfDeviceModulesAdd(
         &pSrvCtx->Header.QueuedWorkItemModule
     );
 
+    // Keep the retry delay off the worker and buffers used by ordinary connects.
+    moduleAttributes.ClientModuleInstanceName = "RemoteNameRetry";
+    DMF_DmfModuleAdd(
+        DmfModuleInit,
+        &moduleAttributes,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        &pSrvCtx->NameRetryWorkItemModule
+    );
+
     FuncExitNoReturn(TRACE_DEVICE);
 }

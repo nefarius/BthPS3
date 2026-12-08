@@ -54,7 +54,10 @@ BthPS3_QueueRemoteConnect(
 	qwi.Server = Server;
 	qwi.NameRetryDueTime = NameRetryDueTime;
 
-	return DMF_QueuedWorkItem_Enqueue(Server->Header.QueuedWorkItemModule, &qwi, sizeof(qwi));
+	const DMFMODULE queue = NameRetryDueTime != 0
+		? Server->NameRetryWorkItemModule
+		: Server->Header.QueuedWorkItemModule;
+	return DMF_QueuedWorkItem_Enqueue(queue, &qwi, sizeof(qwi));
 }
 
  //

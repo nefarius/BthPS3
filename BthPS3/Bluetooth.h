@@ -122,6 +122,9 @@ typedef struct _BTHPS3_SERVER_CONTEXT
 	//
 	BTHPS3_DEVICE_CONTEXT_HEADER Header;
 
+	// Bounded queue for delayed remote-name lookups on this server.
+	DMFMODULE NameRetryWorkItemModule;
+
 	//
 	// Artificial HID Control PSM
 	// 

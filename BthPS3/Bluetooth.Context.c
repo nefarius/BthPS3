@@ -184,6 +184,7 @@ BthPS3_ServerContextInit(
 		WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
 		attributes.ParentObject = Device;
 
+		InitializeListHead(&Context->PendingFilterChanges);
 		if (!NT_SUCCESS(status = WdfWaitLockCreate(&attributes, &Context->AdmissionLock)))
 		{
 			break;

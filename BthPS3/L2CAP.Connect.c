@@ -41,6 +41,70 @@
 
 #define REMOTE_NAME_RETRY_DELAY_MS 250
 
+typedef struct _FILTER_CHANGE
+{
+    LIST_ENTRY Entry;
+    BTH_ADDR Address;
+    LIST_ENTRY Waiters;
+} FILTER_CHANGE;
+
+typedef struct _FILTER_WAITER
+{
+    LIST_ENTRY Entry;
+    KEVENT Ready;
+} FILTER_WAITER;
+
+// Return with AdmissionLock held. Only a routing change for this address
+// must finish before this request can look up or publish its PDO.
+_IRQL_requires_(PASSIVE_LEVEL)
+static VOID
+AcquireAddressAdmission(PBTHPS3_SERVER_CONTEXT DevCtx, BTH_ADDR Address)
+{
+    PLIST_ENTRY head = &DevCtx->PendingFilterChanges;
+retry:
+    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
+    for (PLIST_ENTRY entry = head->Flink; entry != head; entry = entry->Flink)
+    {
+        FILTER_CHANGE* change = CONTAINING_RECORD(entry, FILTER_CHANGE, Entry);
+        if (change->Address == Address)
+        {
+            FILTER_WAITER waiter;
+            KeInitializeEvent(&waiter.Ready, SynchronizationEvent, FALSE);
+            InsertTailList(&change->Waiters, &waiter.Entry);
+            WdfWaitLockRelease(DevCtx->AdmissionLock);
+            // KernelMode keeps the stack-resident waiter available to the sender.
+            KeWaitForSingleObject(&waiter.Ready, Executive, KernelMode, FALSE, NULL);
+            // Another change may have started while this thread was waking.
+            goto retry;
+        }
+    }
+}
+
+// Enter and return with AdmissionLock held. The stack record reserves this
+// address across the synchronous filter call without pinning other addresses.
+_IRQL_requires_(PASSIVE_LEVEL)
+static NTSTATUS
+DisableFilterForAddress(PBTHPS3_SERVER_CONTEXT DevCtx, BTH_ADDR Address)
+{
+    FILTER_CHANGE change;
+    change.Address = Address;
+    InitializeListHead(&change.Waiters);
+    InsertTailList(&DevCtx->PendingFilterChanges, &change.Entry);
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+
+    NTSTATUS status = BthPS3PSM_DisablePatchSync(DevCtx->PsmFilter.IoTarget, 0);
+
+    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
+    RemoveEntryList(&change.Entry);
+    while (!IsListEmpty(&change.Waiters))
+    {
+        PLIST_ENTRY entry = RemoveHeadList(&change.Waiters);
+        FILTER_WAITER* waiter = CONTAINING_RECORD(entry, FILTER_WAITER, Entry);
+        KeSetEvent(&waiter->Ready, IO_NO_INCREMENT, FALSE);
+    }
+    return status;
+}
+
  //
  // Incoming connection request, prepare and send response
  // 
@@ -80,7 +144,7 @@ L2CAP_PS3_HandleRemoteConnect(
 
     // All passive and queued connects enter here. The retry delay takes place
     // before acquiring this lock. ClientsLock remains local to PDO operations.
-    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
+    AcquireAddressAdmission(DevCtx, ConnectParams->BtAddress);
 
     //
     // Look for an existing connection object and reuse that
@@ -90,6 +154,17 @@ L2CAP_PS3_HandleRemoteConnect(
         ConnectParams->BtAddress,
         &pPdoCtx
     );
+
+    NTSTATUS nameStatus = STATUS_NOT_FOUND;
+    if (status == STATUS_NOT_FOUND)
+    {
+        WdfWaitLockRelease(DevCtx->AdmissionLock);
+        RtlZeroMemory(remoteName, BTH_MAX_NAME_SIZE);
+        nameStatus = BthPS3_GetDeviceName(DevCtx->Header.IoTarget, ConnectParams->BtAddress, remoteName);
+        AcquireAddressAdmission(DevCtx, ConnectParams->BtAddress);
+        // A successor may have published its PDO during the unlocked query.
+        status = BthPS3_PDO_RetrieveByBthAddr(DevCtx, ConnectParams->BtAddress, &pPdoCtx);
+    }
 
     if (NT_SUCCESS(status))
     {
@@ -110,16 +185,7 @@ L2CAP_PS3_HandleRemoteConnect(
     // 
     if (status == STATUS_NOT_FOUND)
     {
-        RtlZeroMemory(remoteName, BTH_MAX_NAME_SIZE);
-
-        //
-        // Request remote name from radio for device identification
-        // 
-        if (NT_SUCCESS(status = BthPS3_GetDeviceName(
-            DevCtx->Header.IoTarget,
-            ConnectParams->BtAddress,
-            remoteName
-        )))
+        if (NT_SUCCESS(nameStatus))
         {
             TraceInformation(
                 TRACE_L2CAP,
@@ -154,10 +220,10 @@ L2CAP_PS3_HandleRemoteConnect(
             TraceError(
                 TRACE_L2CAP,
                 "BthPS3_GetDeviceName failed with status %!STATUS!, dropping connection",
-                status
+                nameStatus
             );
 
-            EventWriteFailedWithNTStatus(NULL, __FUNCTION__, L"BthPS3_GetDeviceName", status);
+            EventWriteFailedWithNTStatus(NULL, __FUNCTION__, L"BthPS3_GetDeviceName", nameStatus);
 
             //
             // Name couldn't be resolved, drop connection
@@ -265,10 +331,9 @@ L2CAP_PS3_HandleRemoteConnect(
             // 
             if (DevCtx->Settings.AutoDisableFilter)
             {
-                if (!NT_SUCCESS(status = BthPS3PSM_DisablePatchSync(
-                    DevCtx->PsmFilter.IoTarget,
-                    0
-                )))
+                const ULONG autoEnable = DevCtx->Settings.AutoEnableFilter;
+                const ULONG delay = DevCtx->Settings.AutoEnableFilterDelay;
+                if (!NT_SUCCESS(status = DisableFilterForAddress(DevCtx, ConnectParams->BtAddress)))
                 {
                     TraceError(
                         TRACE_L2CAP,
@@ -288,19 +353,19 @@ L2CAP_PS3_HandleRemoteConnect(
                     //
                     // Fire off re-enable timer
                     // 
-                    if (DevCtx->Settings.AutoEnableFilter)
+                    if (autoEnable)
                     {
                         TraceInformation(
                             TRACE_L2CAP,
                             "Filter disabled, re-enabling in %d seconds",
-                            DevCtx->Settings.AutoEnableFilterDelay
+                            delay
                         );
 
-                        EventWriteAutoEnableFilter(NULL, DevCtx->Settings.AutoEnableFilterDelay);
+                        EventWriteAutoEnableFilter(NULL, delay);
 
                         (void)WdfTimerStart(
                             DevCtx->PsmFilter.AutoResetTimer,
-                            WDF_REL_TIMEOUT_IN_SEC(DevCtx->Settings.AutoEnableFilterDelay)
+                            WDF_REL_TIMEOUT_IN_SEC(delay)
                         );
                     }
                 }

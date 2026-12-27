@@ -122,6 +122,13 @@ typedef struct _BTHPS3_SERVER_CONTEXT
 	//
 	BTHPS3_DEVICE_CONTEXT_HEADER Header;
 
+	// Bounded queue for delayed remote-name lookups on this server.
+	DMFMODULE NameRetryWorkItemModule;
+
+	// Protects admission decisions and the list of outstanding routing changes.
+	WDFWAITLOCK AdmissionLock;
+	LIST_ENTRY PendingFilterChanges;
+
 	//
 	// Artificial HID Control PSM
 	// 
@@ -233,11 +240,22 @@ typedef struct _BTHPS3_QWI_CONTEXT
 
 	PBTHPS3_SERVER_CONTEXT Server;
 
+	// Interrupt time in 100 ns units; zero for an ordinary connect.
+	ULONGLONG NameRetryDueTime;
+
 } BTHPS3_QWI_CONTEXT, * PBTHPS3_QWI_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(BTHPS3_QWI_CONTEXT, GetQWIContext)
 
 EVT_DMF_QueuedWorkItem_Callback BthPS3_EvtQueuedWorkItemHandler;
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+NTSTATUS
+BthPS3_QueueRemoteConnect(
+	_In_ PBTHPS3_SERVER_CONTEXT Server,
+	_In_ PINDICATION_PARAMETERS Parameters,
+	_In_ ULONGLONG NameRetryDueTime
+);
 
 EVT_WDF_TIMER BthPS3_EnablePatchEvtWdfTimer;
 

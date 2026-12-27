@@ -45,7 +45,8 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS
 L2CAP_PS3_HandleRemoteConnect(
     _In_ PBTHPS3_SERVER_CONTEXT DevCtx,
-    _In_ PINDICATION_PARAMETERS ConnectParams
+    _In_ PINDICATION_PARAMETERS ConnectParams,
+    _In_ BOOLEAN IsNameRetry
 );
 
 _IRQL_requires_max_(DISPATCH_LEVEL)

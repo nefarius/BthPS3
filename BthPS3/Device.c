@@ -583,11 +583,23 @@ DmfDeviceModulesAdd(
     moduleConfigQwi.BufferQueueConfig.SourceSettings.PoolType = NonPagedPoolNx;
     moduleConfigQwi.EvtQueuedWorkitemFunction = BthPS3_EvtQueuedWorkItemHandler;
 
+    // Each add consumes its attributes. Both instances use the same queue configuration.
+    DMF_MODULE_ATTRIBUTES retryAttributes = moduleAttributes;
+    retryAttributes.ClientModuleInstanceName = "RemoteNameRetry";
+
     DMF_DmfModuleAdd(
         DmfModuleInit,
         &moduleAttributes,
         WDF_NO_OBJECT_ATTRIBUTES,
         &pSrvCtx->Header.QueuedWorkItemModule
+    );
+
+    // Keep the retry delay off the worker and buffers used by ordinary connects.
+    DMF_DmfModuleAdd(
+        DmfModuleInit,
+        &retryAttributes,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        &pSrvCtx->NameRetryWorkItemModule
     );
 
     FuncExitNoReturn(TRACE_DEVICE);

@@ -39,6 +39,72 @@
 #include "L2CAP.Connect.tmh"
 #include "BthPS3ETW.h"
 
+#define REMOTE_NAME_RETRY_DELAY_MS 250
+
+typedef struct _FILTER_CHANGE
+{
+    LIST_ENTRY Entry;
+    BTH_ADDR Address;
+    LIST_ENTRY Waiters;
+} FILTER_CHANGE;
+
+typedef struct _FILTER_WAITER
+{
+    LIST_ENTRY Entry;
+    KEVENT Ready;
+} FILTER_WAITER;
+
+// Return with AdmissionLock held. Only a routing change for this address
+// must finish before this request can look up or publish its PDO.
+_IRQL_requires_(PASSIVE_LEVEL)
+static VOID
+AcquireAddressAdmission(PBTHPS3_SERVER_CONTEXT DevCtx, BTH_ADDR Address)
+{
+    PLIST_ENTRY head = &DevCtx->PendingFilterChanges;
+retry:
+    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
+    for (PLIST_ENTRY entry = head->Flink; entry != head; entry = entry->Flink)
+    {
+        FILTER_CHANGE* change = CONTAINING_RECORD(entry, FILTER_CHANGE, Entry);
+        if (change->Address == Address)
+        {
+            FILTER_WAITER waiter;
+            KeInitializeEvent(&waiter.Ready, SynchronizationEvent, FALSE);
+            InsertTailList(&change->Waiters, &waiter.Entry);
+            WdfWaitLockRelease(DevCtx->AdmissionLock);
+            // KernelMode keeps the stack-resident waiter available to the sender.
+            KeWaitForSingleObject(&waiter.Ready, Executive, KernelMode, FALSE, NULL);
+            // Another change may have started while this thread was waking.
+            goto retry;
+        }
+    }
+}
+
+// Enter and return with AdmissionLock held. The stack record reserves this
+// address across the synchronous filter call without pinning other addresses.
+_IRQL_requires_(PASSIVE_LEVEL)
+static NTSTATUS
+DisableFilterForAddress(PBTHPS3_SERVER_CONTEXT DevCtx, BTH_ADDR Address)
+{
+    FILTER_CHANGE change;
+    change.Address = Address;
+    InitializeListHead(&change.Waiters);
+    InsertTailList(&DevCtx->PendingFilterChanges, &change.Entry);
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+
+    NTSTATUS status = BthPS3PSM_DisablePatchSync(DevCtx->PsmFilter.IoTarget, 0);
+
+    WdfWaitLockAcquire(DevCtx->AdmissionLock, NULL);
+    RemoveEntryList(&change.Entry);
+    while (!IsListEmpty(&change.Waiters))
+    {
+        PLIST_ENTRY entry = RemoveHeadList(&change.Waiters);
+        FILTER_WAITER* waiter = CONTAINING_RECORD(entry, FILTER_WAITER, Entry);
+        KeSetEvent(&waiter->Ready, IO_NO_INCREMENT, FALSE);
+    }
+    return status;
+}
+
  //
  // Incoming connection request, prepare and send response
  // 
@@ -46,7 +112,8 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS
 L2CAP_PS3_HandleRemoteConnect(
     _In_ PBTHPS3_SERVER_CONTEXT DevCtx,
-    _In_ PINDICATION_PARAMETERS ConnectParams
+    _In_ PINDICATION_PARAMETERS ConnectParams,
+    _In_ BOOLEAN IsNameRetry
 )
 {
     NTSTATUS status = STATUS_UNSUCCESSFUL;
@@ -70,12 +137,14 @@ L2CAP_PS3_HandleRemoteConnect(
     // profile driver at all; distinguishes "never arrived" from any later
     // rejection/failure for diagnostics.
     // 
-    EventWriteRemoteConnectReceived(NULL, ConnectParams->BtAddress, psm);
+    if (!IsNameRetry)
+    {
+        EventWriteRemoteConnectReceived(NULL, ConnectParams->BtAddress, psm);
+    }
 
-    //
-    // (Try to) refresh settings from registry
-    // 
-    (void)BthPS3_SettingsContextInit(DevCtx);
+    // All passive and queued connects enter here. The retry delay takes place
+    // before acquiring this lock. ClientsLock remains local to PDO operations.
+    AcquireAddressAdmission(DevCtx, ConnectParams->BtAddress);
 
     //
     // Look for an existing connection object and reuse that
@@ -86,26 +155,37 @@ L2CAP_PS3_HandleRemoteConnect(
         &pPdoCtx
     );
 
+    NTSTATUS nameStatus = STATUS_NOT_FOUND;
+    if (status == STATUS_NOT_FOUND)
+    {
+        WdfWaitLockRelease(DevCtx->AdmissionLock);
+        RtlZeroMemory(remoteName, BTH_MAX_NAME_SIZE);
+        nameStatus = BthPS3_GetDeviceName(DevCtx->Header.IoTarget, ConnectParams->BtAddress, remoteName);
+        AcquireAddressAdmission(DevCtx, ConnectParams->BtAddress);
+        // A successor may have published its PDO during the unlocked query.
+        status = BthPS3_PDO_RetrieveByBthAddr(DevCtx, ConnectParams->BtAddress, &pPdoCtx);
+    }
+
     if (NT_SUCCESS(status))
     {
+        // A newer connection for this address won the race while this
+        // initial Control request was deferred. Leave its channels intact.
+        if (IsNameRetry)
+        {
+            BthPS3_PDO_RundownRelease(pPdoCtx);
+            goto denyAdmission;
+        }
         pdoRundownHeld = TRUE;
     }
+
+    (void)BthPS3_SettingsContextInit(DevCtx);
 
     //
     // This device apparently isn't connected, allocate new object
     // 
     if (status == STATUS_NOT_FOUND)
     {
-        RtlZeroMemory(remoteName, BTH_MAX_NAME_SIZE);
-
-        //
-        // Request remote name from radio for device identification
-        // 
-        if (NT_SUCCESS(status = BthPS3_GetDeviceName(
-            DevCtx->Header.IoTarget,
-            ConnectParams->BtAddress,
-            remoteName
-        )))
+        if (NT_SUCCESS(nameStatus))
         {
             TraceInformation(
                 TRACE_L2CAP,
@@ -115,21 +195,40 @@ L2CAP_PS3_HandleRemoteConnect(
             );
 
             EventWriteRemoteDeviceName(NULL, ConnectParams->BtAddress, remoteName);
+
+            // BTHport can publish the address before its HCI name request
+            // completes. Defer this indication once, before accepting or
+            // denying it. Return to BTHport so its name request can proceed.
+            if (psm == PSM_DS3_HID_CONTROL && !IsNameRetry && remoteName[0] == '\0')
+            {
+                const ULONGLONG dueTime = KeQueryInterruptTime() +
+                    WDF_ABS_TIMEOUT_IN_MS(REMOTE_NAME_RETRY_DELAY_MS);
+                status = BthPS3_QueueRemoteConnect(DevCtx, ConnectParams, dueTime);
+                if (NT_SUCCESS(status))
+                {
+                    WdfWaitLockRelease(DevCtx->AdmissionLock);
+                    return STATUS_PENDING;
+                }
+
+                EventWriteRemoteConnectDispatchFailed(NULL, ConnectParams->BtAddress,
+                    psm, KeGetCurrentIrql(), status);
+                goto deviceIdentified; // Apply the usual unknown-device policy.
+            }
         }
         else
         {
             TraceError(
                 TRACE_L2CAP,
                 "BthPS3_GetDeviceName failed with status %!STATUS!, dropping connection",
-                status
+                nameStatus
             );
 
-            EventWriteFailedWithNTStatus(NULL, __FUNCTION__, L"BthPS3_GetDeviceName", status);
+            EventWriteFailedWithNTStatus(NULL, __FUNCTION__, L"BthPS3_GetDeviceName", nameStatus);
 
             //
             // Name couldn't be resolved, drop connection
             // 
-            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+            goto denyAdmission;
         }
 
         //
@@ -232,10 +331,9 @@ L2CAP_PS3_HandleRemoteConnect(
             // 
             if (DevCtx->Settings.AutoDisableFilter)
             {
-                if (!NT_SUCCESS(status = BthPS3PSM_DisablePatchSync(
-                    DevCtx->PsmFilter.IoTarget,
-                    0
-                )))
+                const ULONG autoEnable = DevCtx->Settings.AutoEnableFilter;
+                const ULONG delay = DevCtx->Settings.AutoEnableFilterDelay;
+                if (!NT_SUCCESS(status = DisableFilterForAddress(DevCtx, ConnectParams->BtAddress)))
                 {
                     TraceError(
                         TRACE_L2CAP,
@@ -255,19 +353,19 @@ L2CAP_PS3_HandleRemoteConnect(
                     //
                     // Fire off re-enable timer
                     // 
-                    if (DevCtx->Settings.AutoEnableFilter)
+                    if (autoEnable)
                     {
                         TraceInformation(
                             TRACE_L2CAP,
                             "Filter disabled, re-enabling in %d seconds",
-                            DevCtx->Settings.AutoEnableFilterDelay
+                            delay
                         );
 
-                        EventWriteAutoEnableFilter(NULL, DevCtx->Settings.AutoEnableFilterDelay);
+                        EventWriteAutoEnableFilter(NULL, delay);
 
                         (void)WdfTimerStart(
                             DevCtx->PsmFilter.AutoResetTimer,
-                            WDF_REL_TIMEOUT_IN_SEC(DevCtx->Settings.AutoEnableFilterDelay)
+                            WDF_REL_TIMEOUT_IN_SEC(delay)
                         );
                     }
                 }
@@ -276,7 +374,7 @@ L2CAP_PS3_HandleRemoteConnect(
             //
             // Unsupported device, drop connection
             // 
-            return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+            goto denyAdmission;
         }
 
         //
@@ -295,7 +393,7 @@ L2CAP_PS3_HandleRemoteConnect(
                 "ClientConnections_CreateAndInsert failed with status %!STATUS!", 
                 status
             );
-            goto exit;
+            goto admissionFailed;
         }
 
         pdoRundownHeld = TRUE;
@@ -304,7 +402,7 @@ L2CAP_PS3_HandleRemoteConnect(
     if (pPdoCtx == NULL)
     {
         status = STATUS_INSUFFICIENT_RESOURCES;
-        goto exit;
+        goto admissionFailed;
     }
 
     //
@@ -322,8 +420,26 @@ L2CAP_PS3_HandleRemoteConnect(
         break;
     default:
         status = STATUS_INVALID_PARAMETER;
-        goto exit;
+        goto admissionFailed;
     }
+
+    // Reserve this channel before touching its reusable request or BRB.
+    // A competing Control indication can arrive after a retry has published its PDO.
+    if (channel->CallbackContext != NULL &&
+        InterlockedCompareExchange(&channel->CallbackContext->BthportOwnsRegistration, 0, 0) != 0)
+    {
+        BthPS3_PDO_RundownRelease(pPdoCtx);
+        goto denyAdmission;
+    }
+
+    if (channel->CallbackContext == NULL ||
+        !BthPS3_L2CAP_CallbackContextArmRegistration(channel->CallbackContext))
+    {
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto admissionFailed;
+    }
+    registrationArmed = TRUE;
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
 
     channel->ChannelHandle = ConnectParams->ConnectionHandle;
     brbAsyncRequest = channel->ConnectDisconnectRequest;
@@ -380,23 +496,10 @@ L2CAP_PS3_HandleRemoteConnect(
     // per-channel allocation that outlives the PDO; ReferenceObject is the
     // long-lived server FDO so BTHport does not pin the child PDO.
     //
-    if (channel->CallbackContext == NULL)
-    {
-        status = STATUS_INVALID_DEVICE_STATE;
-        goto exit;
-    }
-
     brb->CallbackFlags = CALLBACK_DISCONNECT | CALLBACK_CONFIG_QOS;
     brb->Callback = &L2CAP_PS3_ConnectionIndicationCallback;
     brb->CallbackContext = channel->CallbackContext;
     brb->ReferenceObject = (PVOID)WdfDeviceWdmGetDeviceObject(DevCtx->Header.Device);
-
-    if (!BthPS3_L2CAP_CallbackContextArmRegistration(channel->CallbackContext))
-    {
-        status = STATUS_INVALID_DEVICE_STATE;
-        goto exit;
-    }
-    registrationArmed = TRUE;
 
     if (!NT_SUCCESS(status = BthPS3_PDO_RundownAcquire(pPdoCtx)))
     {
@@ -479,4 +582,12 @@ exit:
     FuncExit(TRACE_L2CAP, "status=%!STATUS!", status);
 
     return status;
+
+denyAdmission:
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+    return L2CAP_PS3_DenyRemoteConnect(DevCtx, ConnectParams);
+
+admissionFailed:
+    WdfWaitLockRelease(DevCtx->AdmissionLock);
+    goto exit;
 }

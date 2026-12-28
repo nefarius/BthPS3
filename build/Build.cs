@@ -3,17 +3,17 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
-using Nuke.Common;
-using Nuke.Common.IO;
-using Nuke.Common.ProjectModel;
-using Nuke.Common.Tools.MSBuild;
-using Nuke.Common.Tooling;
+using Fallout.Common;
+using Fallout.Common.IO;
+using Fallout.Common.ProjectModel;
+using Fallout.Common.Tools.MSBuild;
+using Fallout.Common.Tooling;
 
 using Serilog;
 
-using static Nuke.Common.Tools.MSBuild.MSBuildTasks;
+using static Fallout.Common.Tools.MSBuild.MSBuildTasks;
 
-class Build : NukeBuild
+class Build : FalloutBuild
 {
     [Parameter("Configuration to build - Default is 'Debug' (local) or 'Release' (server)")]
     readonly Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
@@ -42,7 +42,7 @@ class Build : NukeBuild
     static string BuildVersionStamp => Environment.GetEnvironmentVariable("BUILD_VERSION");
 
     /// <summary>
-    /// MSBuild.exe located through vswhere. NUKE's resolver only probes VS2017-VS2022 folders.
+    /// Prefer vswhere to locate MSBuild.exe in custom and prerelease Visual Studio installations.
     /// </summary>
     static string MSBuildPath => s_msBuildPath.Value;
 
@@ -90,7 +90,7 @@ class Build : NukeBuild
         {
             Log.Information("DMF solution path: {DmfSolution}", DmfSolution);
 
-            foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
+            foreach ((Configuration config, string platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building DMF DmfK {Configuration} | {Platform}", config, platform);
                 MSBuild(s => ConfigureNativeToolchain(s
@@ -98,7 +98,7 @@ class Build : NukeBuild
                     .SetTargetPath(DmfSolution)
                     .SetTargets("DmfK")
                     .SetConfiguration(config)
-                    .SetTargetPlatform(platform)
+                    .SetProperty("Platform", platform)
                     .SetMaxCpuCount(Environment.ProcessorCount)
                     .SetNodeReuse(IsLocalBuild)
                     .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -111,7 +111,7 @@ class Build : NukeBuild
         {
             Log.Information("Domito solution path: {DomitoSolution}", DomitoSolution);
 
-            foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
+            foreach ((Configuration config, string platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building Domito {Configuration} | {Platform}", config, platform);
                 MSBuild(s => ConfigureNativeToolchain(s
@@ -119,7 +119,7 @@ class Build : NukeBuild
                     .SetTargetPath(DomitoSolution)
                     .SetTargets("Build")
                     .SetConfiguration(config)
-                    .SetTargetPlatform(platform)
+                    .SetProperty("Platform", platform)
                     .SetMaxCpuCount(Environment.ProcessorCount)
                     .SetNodeReuse(IsLocalBuild)
                     .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -135,7 +135,7 @@ class Build : NukeBuild
         {
             if (IsLocalBuild)
             {
-                foreach ((Configuration config, MSBuildTargetPlatform platform) in LocalCombinations())
+                foreach ((Configuration config, string platform) in LocalCombinations())
                 {
                     Log.Information("Compiling main solution {Configuration} | {Platform}", config, platform);
                     MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
@@ -143,7 +143,7 @@ class Build : NukeBuild
                         .SetTargetPath(Solution)
                         .SetTargets("Rebuild")
                         .SetConfiguration(config)
-                        .SetTargetPlatform(platform)
+                        .SetProperty("Platform", platform)
                         .SetMaxCpuCount(Environment.ProcessorCount)
                         .SetNodeReuse(IsLocalBuild)
                         .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -153,14 +153,14 @@ class Build : NukeBuild
                 return;
             }
 
-            MSBuildTargetPlatform ciPlatform = RequireCiPlatform();
+            string ciPlatform = RequireCiPlatform();
             Log.Information("Compiling main solution {Configuration} | {Platform}", Configuration, ciPlatform);
             MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
                 .SetProcessToolPath(MSBuildPath)
                 .SetTargetPath(Solution)
                 .SetTargets("Rebuild")
                 .SetConfiguration(Configuration)
-                .SetTargetPlatform(ciPlatform)
+                .SetProperty("Platform", ciPlatform)
                 .SetProperty("SignMode", "Off")
                 .SetMaxCpuCount(Environment.ProcessorCount)
                 .SetNodeReuse(IsLocalBuild)
@@ -218,14 +218,15 @@ class Build : NukeBuild
             Log.Information("Release pipeline tests passed");
         });
 
-    IEnumerable<(Configuration config, MSBuildTargetPlatform platform)> LocalCombinations()
+    // Pass Platform as an MSBuild property because Fallout 10.5.1's platform enum lacks ARM64.
+    IEnumerable<(Configuration config, string platform)> LocalCombinations()
     {
         Configuration[] configs = [Configuration.Debug, Configuration.Release];
-        MSBuildTargetPlatform[] platforms = [MSBuildTargetPlatform.x64, (MSBuildTargetPlatform)"ARM64"];
+        string[] platforms = ["x64", "ARM64"];
         return configs.SelectMany(config => platforms.Select(platform => (config, platform)));
     }
 
-    IEnumerable<(Configuration config, MSBuildTargetPlatform platform)> CiOrLocalCombinations()
+    IEnumerable<(Configuration config, string platform)> CiOrLocalCombinations()
     {
         if (IsLocalBuild)
         {
@@ -235,7 +236,7 @@ class Build : NukeBuild
         return [(Configuration, RequireCiPlatform())];
     }
 
-    MSBuildTargetPlatform RequireCiPlatform()
+    string RequireCiPlatform()
     {
         if (string.IsNullOrWhiteSpace(TargetPlatform))
         {
@@ -244,12 +245,12 @@ class Build : NukeBuild
 
         if (string.Equals(TargetPlatform, "ARM64", StringComparison.OrdinalIgnoreCase))
         {
-            return (MSBuildTargetPlatform)"ARM64";
+            return "ARM64";
         }
 
         if (string.Equals(TargetPlatform, "x64", StringComparison.OrdinalIgnoreCase))
         {
-            return MSBuildTargetPlatform.x64;
+            return "x64";
         }
 
         throw new InvalidOperationException($"Unsupported TargetPlatform '{TargetPlatform}'. Use x64 or ARM64.");

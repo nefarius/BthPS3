@@ -113,6 +113,7 @@ jobs:
       actions: read
     env:
       BUILD_VERSION: ${{ needs.version.outputs.driver-version }}
+      BTHPS3_WINDOWS_SDK_VERSION: '10.0.28000.0'
       WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
     strategy:
       fail-fast: false
@@ -199,14 +200,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: DMF/Release/${{ matrix.platform }}
-          key: dmf-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.dmf-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
+          key: dmf-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.dmf-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ env.BTHPS3_WINDOWS_SDK_VERSION }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
 
       - name: 'Cache Domito libraries'
         id: domito-cache
         uses: actions/cache@v6
         with:
           path: Domito/lib/${{ matrix.platform }}/Release
-          key: domito-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.domito-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
+          key: domito-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.domito-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ env.BTHPS3_WINDOWS_SDK_VERSION }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
 
       - name: 'Resolve cached build targets'
         id: cached-build-targets

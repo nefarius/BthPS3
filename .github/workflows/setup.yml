@@ -162,6 +162,10 @@ jobs:
             -SetupRoot (Join-Path $pwd 'Setup')
           Assert-BthPS3AttestedDriverSignatures -DriversRoot (Join-Path $pwd 'Setup\drivers')
           Assert-BthPS3StagedPayloadSignatures -RepositoryRoot $pwd -SetupRoot (Join-Path $pwd 'Setup')
+          $report = Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd
+          Initialize-BthPS3SignedFilesReport -Path $report
+          Add-BthPS3SignedFilesReportEntries -Path $report -Entries (
+            Get-BthPS3StagedPayloadSignedFileEntries -RepositoryRoot $pwd -SetupRoot (Join-Path $pwd 'Setup'))
           Write-Output 'Do not append another publisher signature after Microsoft attestation.'
 
       - name: 'Setup .NET'
@@ -227,16 +231,29 @@ jobs:
 
       - name: 'Verify installer assembly signatures'
         shell: pwsh
+        env:
+          UNSIGNED_ASSEMBLY_FILES: ${{ steps.unsigned-assemblies.outputs.files }}
         run: |
           $ErrorActionPreference = 'Stop'
           . ./build/SetupRelease.ps1
+          $dir = Join-Path $pwd 'BthPS3Installer\bin\Release\net48'
           Assert-BthPS3DirectoryPeSignatures `
-            -Directory (Join-Path $pwd 'BthPS3Installer\bin\Release\net48') `
+            -Directory $dir `
             -PublisherOwnedFiles @(
               'BthPS3Installer.exe',
               'Nefarius.BthPS3.Shared.dll',
               'Nefarius.Utilities.Bluetooth.dll',
               'Nefarius.Utilities.DeviceManagement.dll')
+          $fresh = @()
+          if ($env:UNSIGNED_ASSEMBLY_FILES) {
+            $fresh = @($env:UNSIGNED_ASSEMBLY_FILES -split "`r?`n" | Where-Object { $_ })
+          }
+          Add-BthPS3SignedFilesReportEntries `
+            -Path (Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd) `
+            -Entries (Get-BthPS3DirectorySignedFileEntries `
+              -Directory $dir `
+              -Category 'Installer assemblies' `
+              -FreshlySignedFiles $fresh)
 
       - name: 'Emit MSI build command'
         working-directory: BthPS3Installer
@@ -283,6 +300,8 @@ jobs:
 
       - name: 'Verify SfxCA signatures'
         shell: pwsh
+        env:
+          UNSIGNED_SFXCA_FILES: ${{ steps.unsigned-sfxca.outputs.files }}
         run: |
           $ErrorActionPreference = 'Stop'
           . ./build/SetupRelease.ps1
@@ -292,6 +311,13 @@ jobs:
             Assert-BthPS3PeSignature -Path $file -RequireAllowlistedPublisher | Out-Null
             Write-Output "Signed: $file"
           }
+          $fresh = @()
+          if ($env:UNSIGNED_SFXCA_FILES) {
+            $fresh = @($env:UNSIGNED_SFXCA_FILES -split "`r?`n" | Where-Object { $_ })
+          }
+          Add-BthPS3SignedFilesReportEntries `
+            -Path (Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd) `
+            -Entries (Get-BthPS3SfxCaPackageSignedFileEntries -Paths $files -FreshlySignedFiles $fresh)
 
       - name: 'Link MSI'
         working-directory: BthPS3Installer
@@ -316,7 +342,10 @@ jobs:
           Assert-BthPS3MsiBinariesVersioned -PayloadFiles (Get-BthPS3MsiPayloadFiles -MsiPath $msi)
           $manifest = Join-Path $pwd 'BthPS3Installer\obj\ca-support-assemblies.txt'
           Assert-BthPS3CustomActionPackage -MsiPath $msi -ManifestPath $manifest
-          Assert-BthPS3MsiEmbeddedSignatures -MsiPath $msi
+          $embedded = @(Assert-BthPS3MsiEmbeddedSignatures -MsiPath $msi)
+          Add-BthPS3SignedFilesReportEntries `
+            -Path (Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd) `
+            -Entries $embedded
 
       - name: 'Assert MSI is unsigned'
         shell: pwsh
@@ -355,6 +384,16 @@ jobs:
           Write-Output "Signed: $msi (Subject=$($sig.SignerCertificate.Subject))"
 
           $sha = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-BthPS3SignedFilesReportEntries `
+            -Path (Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd) `
+            -Entries @(
+              (New-BthPS3SignedFileReportEntry `
+                  -Category 'Final MSI' `
+                  -File $env:MSI_NAME `
+                  -Action 'signed' `
+                  -Signature $sig `
+                  -Sha256 $sha)
+            )
           $provenance = New-BthPS3SetupProvenance `
             -DriverTag $env:DRIVER_TAG `
             -SetupVersion $env:SETUP_VERSION `
@@ -373,6 +412,23 @@ jobs:
           Copy-Item -LiteralPath $msi -Destination (Join-Path $out $env:MSI_NAME)
           Write-BthPS3Utf8NoBomJson -Object $provenance -Path (Join-Path $out 'setup-metadata.json')
           Write-Output ($provenance | ConvertTo-Json -Depth 8)
+
+      - name: 'Write signed-files job summary'
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./build/SetupRelease.ps1
+          $report = Get-BthPS3SignedFilesReportPath -RepositoryRoot $pwd
+          if (-not (Test-Path -LiteralPath $report -PathType Leaf)) {
+            Write-Output 'Signed-files report was not created; skipping job summary.'
+            exit 0
+          }
+          if (-not $env:GITHUB_STEP_SUMMARY) {
+            throw 'GITHUB_STEP_SUMMARY is not set.'
+          }
+          Write-BthPS3SignedFilesJobSummary -ReportPath $report -GitHubStepSummary $env:GITHUB_STEP_SUMMARY
+          Write-Output "Wrote signed-files inventory to the job summary from $report"
 
       - name: 'Upload setup'
         uses: actions/upload-artifact@v7

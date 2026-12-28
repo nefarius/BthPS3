@@ -958,6 +958,149 @@ function Assert-BthPS3AllowlistedPublisher {
     throw "Signer on $Path is not the allowlisted publisher: Subject='$($Certificate.Subject)'; Thumbprint='$($Certificate.Thumbprint)'."
 }
 
+function Get-BthPS3CertificateSimpleName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        $Certificate
+    )
+
+    try {
+        return [string]$Certificate.GetNameInfo(
+            [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,
+            $false)
+    }
+    catch {
+        return ''
+    }
+}
+
+function Test-BthPS3CertificateMatchesAllowlist {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        $Certificate,
+
+        [Parameter(Mandatory)]
+        $Allowlist
+    )
+
+    $thumbprint = [string]$Certificate.Thumbprint
+    $simpleName = Get-BthPS3CertificateSimpleName -Certificate $Certificate
+
+    foreach ($name in @($Allowlist.Subjects)) {
+        if ($simpleName -and $simpleName.Equals($name, [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    foreach ($thumb in @($Allowlist.Thumbprints)) {
+        if ($thumbprint -and $thumbprint.Equals($thumb, [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Get-BthPS3AllowlistedWixExtensionSignerIdentities {
+    [pscustomobject]@{
+        Subjects    = @('WiX Toolset (.NET Foundation)')
+        Thumbprints = @()
+    }
+}
+
+function Test-BthPS3IsAllowlistedWixExtensionSigner {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        $Certificate
+    )
+
+    return Test-BthPS3CertificateMatchesAllowlist `
+        -Certificate $Certificate `
+        -Allowlist (Get-BthPS3AllowlistedWixExtensionSignerIdentities)
+}
+
+function Test-BthPS3IsWixUiCaBinaryName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Name
+    )
+
+    return $Name -match '^WixUiCa_(X86|X64|ARM64)$'
+}
+
+function Test-BthPS3PeHasSfxCaCabinet {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "PE image was not found: $Path"
+    }
+
+    $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).Path)
+    return $null -ne (Find-BthPS3CabinetRange -Bytes $bytes)
+}
+
+function Assert-BthPS3MsiEmbeddedStreamSigner {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet('Binary', 'MsiEmbeddedUI')]
+        [string] $TableName,
+
+        [Parameter(Mandatory)]
+        [string] $StreamName,
+
+        [Parameter(Mandatory)]
+        $Certificate,
+
+        [switch] $HasSfxCaCabinet
+    )
+
+    $isPublisher = Test-BthPS3IsAllowlistedPublisher -Certificate $Certificate
+    $isWix = Test-BthPS3IsAllowlistedWixExtensionSigner -Certificate $Certificate
+    $label = "$TableName/$StreamName"
+    $simpleName = Get-BthPS3CertificateSimpleName -Certificate $Certificate
+
+    if ($TableName -eq 'MsiEmbeddedUI') {
+        if (-not $HasSfxCaCabinet) {
+            throw "Embedded UI stream $label is missing an SfxCA cabinet."
+        }
+
+        if (-not $isPublisher) {
+            throw "Embedded UI stream $label must be signed by the allowlisted publisher: SimpleName='$simpleName'; Subject='$($Certificate.Subject)'."
+        }
+
+        return
+    }
+
+    if ($HasSfxCaCabinet) {
+        if (-not $isPublisher) {
+            throw "SfxCA Binary stream $label must be signed by the allowlisted publisher: SimpleName='$simpleName'; Subject='$($Certificate.Subject)'."
+        }
+
+        return
+    }
+
+    if (Test-BthPS3IsWixUiCaBinaryName -Name $StreamName) {
+        if ($isWix -or $isPublisher) {
+            return
+        }
+
+        throw "WiX UI custom-action stream $label must be signed by WiX Toolset (.NET Foundation) or the allowlisted publisher: SimpleName='$simpleName'; Subject='$($Certificate.Subject)'."
+    }
+
+    if (-not $isPublisher) {
+        throw "Binary stream $label must be signed by the allowlisted publisher: SimpleName='$simpleName'; Subject='$($Certificate.Subject)'."
+    }
+}
+
 function Assert-BthPS3AttestedDriverSignatures {
     [CmdletBinding()]
     param(
@@ -1779,31 +1922,44 @@ function Assert-BthPS3SfxCaContentsSigned {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [string] $Path
+        [string] $Path,
+
+        [switch] $RequireCabinet
     )
 
     $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $Path).Path)
     if ($null -eq (Find-BthPS3CabinetRange -Bytes $bytes)) {
-        return
+        if ($RequireCabinet) {
+            throw "SfxCA package has no appended cabinet: $Path"
+        }
+
+        return @()
     }
 
     $expanded = Expand-BthPS3SfxCaCabinet -Path $Path
     try {
-        $checked = 0
+        $records = [System.Collections.Generic.List[object]]::new()
         foreach ($file in @($expanded.Files)) {
             if (-not (Test-BthPS3IsPeImage -Path $file.FullName)) {
                 continue
             }
 
-            Assert-BthPS3PeSignature -Path $file.FullName | Out-Null
-            $checked++
+            $signature = Assert-BthPS3PeSignature -Path $file.FullName
+            $records.Add([pscustomobject]@{
+                    Name       = $file.Name
+                    Status     = [string]$signature.Status
+                    Signer     = Get-BthPS3CertificateSimpleName -Certificate $signature.SignerCertificate
+                    Subject    = [string]$signature.SignerCertificate.Subject
+                    Thumbprint = [string]$signature.SignerCertificate.Thumbprint
+                })
         }
 
-        if ($checked -eq 0) {
+        if ($records.Count -eq 0) {
             throw "SfxCA package contains no PE images: $Path"
         }
 
-        Write-Output "SfxCA package is signed inside: $Path ($checked PE images)"
+        Write-Host "SfxCA package is signed inside: $Path ($($records.Count) PE images)"
+        return @($records)
     }
     finally {
         if ($expanded.TempRoot -and (Test-Path -LiteralPath $expanded.TempRoot)) {
@@ -1829,6 +1985,7 @@ function Assert-BthPS3MsiEmbeddedSignatures {
         }
     }
 
+    $records = [System.Collections.Generic.List[object]]::new()
     $checked = 0
     foreach ($table in @(
             @{ Name = 'Binary'; Key = 'Name' }
@@ -1841,6 +1998,7 @@ function Assert-BthPS3MsiEmbeddedSignatures {
                 ForEach-Object { $_[0] }
         )
         $peCount = 0
+        $sfxCaCount = 0
         foreach ($name in $names) {
             if ($name -match "'") {
                 throw "MSI stream name contains a quote and cannot be queried safely: '$name'."
@@ -1856,10 +2014,38 @@ function Assert-BthPS3MsiEmbeddedSignatures {
                 }
 
                 $peCount++
-                Assert-BthPS3PeSignature -Path $payload.Path -RequireAllowlistedPublisher | Out-Null
-                Assert-BthPS3SfxCaContentsSigned -Path $payload.Path
+                $hasCabinet = Test-BthPS3PeHasSfxCaCabinet -Path $payload.Path
+                $signature = Assert-BthPS3PeSignature -Path $payload.Path
+                Assert-BthPS3MsiEmbeddedStreamSigner `
+                    -TableName $tableName `
+                    -StreamName $name `
+                    -Certificate $signature.SignerCertificate `
+                    -HasSfxCaCabinet:$hasCabinet
+
+                $records.Add((New-BthPS3SignedFileReportEntry `
+                            -Category 'Embedded MSI PE streams & SfxCA cabinet contents' `
+                            -File "$tableName/$name" `
+                            -Action 'existing' `
+                            -Signature $signature))
+
+                if ($hasCabinet) {
+                    $sfxCaCount++
+                    $inner = @(Assert-BthPS3SfxCaContentsSigned -Path $payload.Path -RequireCabinet)
+                    foreach ($entry in $inner) {
+                        $records.Add([pscustomobject]@{
+                                Category   = 'Embedded MSI PE streams & SfxCA cabinet contents'
+                                File       = "$tableName/$name::$($entry.Name)"
+                                Action     = 'existing'
+                                Signer     = [string]$entry.Signer
+                                Subject    = [string]$entry.Subject
+                                Thumbprint = [string]$entry.Thumbprint
+                                Sha256     = ''
+                            })
+                    }
+                }
+
                 $checked++
-                Write-Output "Signed embedded ${tableName}: $name"
+                Write-Host "Signed embedded ${tableName}: $name"
             }
             finally {
                 if ($payload.TempRoot -and (Test-Path -LiteralPath $payload.TempRoot)) {
@@ -1871,9 +2057,14 @@ function Assert-BthPS3MsiEmbeddedSignatures {
         if ($peCount -eq 0) {
             throw "MSI $tableName table has no embedded PE image: $MsiPath"
         }
+
+        if ($sfxCaCount -eq 0) {
+            throw "MSI $tableName table has no publisher-signed SfxCA package: $MsiPath"
+        }
     }
 
-    Write-Output "Embedded installer images are signed: $checked"
+    Write-Host "Embedded installer images are signed: $checked"
+    return @($records)
 }
 
 function Assert-BthPS3StagedPayloadSignatures {
@@ -1930,4 +2121,335 @@ function Write-BthPS3GitHubMultilineOutput {
     $delimiter = "bthps3_$([guid]::NewGuid().ToString('N'))"
     $lines = @("$Name<<$delimiter") + @($Values) + @($delimiter)
     Add-Content -LiteralPath $GitHubOutput -Value $lines -Encoding utf8
+}
+
+function Get-BthPS3SignedFilesReportPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $RepositoryRoot
+    )
+
+    return Join-Path $RepositoryRoot 'signed-files-report.json'
+}
+
+function Initialize-BthPS3SignedFilesReport {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $directory = Split-Path -Parent $Path
+    if ($directory -and -not (Test-Path -LiteralPath $directory)) {
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    }
+
+    [IO.File]::WriteAllText($Path, '[]', [Text.UTF8Encoding]::new($false))
+}
+
+function New-BthPS3SignedFileReportEntry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Category,
+
+        [Parameter(Mandatory)]
+        [string] $File,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('signed', 'existing')]
+        [string] $Action,
+
+        [Parameter(Mandatory)]
+        $Signature,
+
+        [string] $Sha256 = ''
+    )
+
+    $signer = ''
+    $subject = ''
+    $thumbprint = ''
+    if ($Signature.SignerCertificate) {
+        $signer = Get-BthPS3CertificateSimpleName -Certificate $Signature.SignerCertificate
+        $subject = [string]$Signature.SignerCertificate.Subject
+        $thumbprint = [string]$Signature.SignerCertificate.Thumbprint
+    }
+
+    return [pscustomobject]@{
+        Category   = $Category
+        File       = $File
+        Action     = $Action
+        Signer     = $signer
+        Subject    = $subject
+        Thumbprint = $thumbprint
+        Sha256     = $Sha256
+    }
+}
+
+function Get-BthPS3SignedFileReportEntryFromPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Category,
+
+        [Parameter(Mandatory)]
+        [string] $Path,
+
+        [Parameter(Mandatory)]
+        [string] $File,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('signed', 'existing')]
+        [string] $Action,
+
+        [string] $Sha256 = ''
+    )
+
+    $signature = Get-BthPS3PeSignature -Path $Path
+    return New-BthPS3SignedFileReportEntry `
+        -Category $Category `
+        -File $File `
+        -Action $Action `
+        -Signature $signature `
+        -Sha256 $Sha256
+}
+
+function Read-BthPS3SignedFilesReport {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return @()
+    }
+
+    $raw = Get-Content -LiteralPath $Path -Raw
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return @()
+    }
+
+    $parsed = $raw | ConvertFrom-Json
+    if ($null -eq $parsed) {
+        return @()
+    }
+
+    return @($parsed)
+}
+
+function Add-BthPS3SignedFilesReportEntries {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        $Entries
+    )
+
+    $existing = @(Read-BthPS3SignedFilesReport -Path $Path)
+    $incoming = @($Entries | Where-Object { $null -ne $_ })
+    $combined = @($existing + $incoming)
+    $json = ConvertTo-Json -InputObject $combined -Depth 6
+    [IO.File]::WriteAllText($Path, $json, [Text.UTF8Encoding]::new($false))
+}
+
+function ConvertTo-BthPS3MarkdownTableCell {
+    [CmdletBinding()]
+    param(
+        [AllowNull()]
+        [string] $Value
+    )
+
+    if ([string]::IsNullOrEmpty($Value)) {
+        return ''
+    }
+
+    return $Value.Replace('|', '\|').Replace("`r", ' ').Replace("`n", ' ')
+}
+
+function Format-BthPS3SignedFilesSummary {
+    [CmdletBinding()]
+    param(
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        $Entries
+    )
+
+    $items = @($Entries | Where-Object { $null -ne $_ })
+    $categories = @(
+        'Staged drivers & payload'
+        'Installer assemblies'
+        'Embedded MSI PE streams & SfxCA cabinet contents'
+        'Final MSI'
+    )
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('# Signed files')
+    $lines.Add('')
+    $lines.Add("Verified $($items.Count) signed file(s) during this setup build.")
+    $lines.Add('')
+
+    foreach ($category in $categories) {
+        $group = @($items | Where-Object { [string]$_.Category -eq $category })
+        $lines.Add("## $category ($($group.Count))")
+        $lines.Add('')
+        if ($group.Count -eq 0) {
+            $lines.Add('_No files recorded for this stage yet._')
+            $lines.Add('')
+            continue
+        }
+
+        $includeSha = $category -eq 'Final MSI'
+        if ($includeSha) {
+            $lines.Add('| File | Action | Signer | SHA-256 |')
+            $lines.Add('| --- | --- | --- | --- |')
+        }
+        else {
+            $lines.Add('| File | Action | Signer |')
+            $lines.Add('| --- | --- | --- |')
+        }
+
+        foreach ($entry in $group) {
+            $file = ConvertTo-BthPS3MarkdownTableCell -Value ([string]$entry.File)
+            $action = ConvertTo-BthPS3MarkdownTableCell -Value ([string]$entry.Action)
+            $signer = ConvertTo-BthPS3MarkdownTableCell -Value ([string]$entry.Signer)
+            if ($includeSha) {
+                $sha = ConvertTo-BthPS3MarkdownTableCell -Value ([string]$entry.Sha256)
+                $lines.Add("| $file | $action | $signer | $sha |")
+            }
+            else {
+                $lines.Add("| $file | $action | $signer |")
+            }
+        }
+
+        $lines.Add('')
+    }
+
+    return ($lines -join [Environment]::NewLine)
+}
+
+function Write-BthPS3SignedFilesJobSummary {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $ReportPath,
+
+        [Parameter(Mandatory)]
+        [string] $GitHubStepSummary
+    )
+
+    $markdown = Format-BthPS3SignedFilesSummary -Entries (Read-BthPS3SignedFilesReport -Path $ReportPath)
+    Add-Content -LiteralPath $GitHubStepSummary -Value $markdown -Encoding utf8
+}
+
+function Get-BthPS3StagedPayloadSignedFileEntries {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $RepositoryRoot,
+
+        [Parameter(Mandatory)]
+        [string] $SetupRoot
+    )
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($relative in Get-BthPS3RequiredAttestedDriverBinaries) {
+        $path = Join-Path $SetupRoot (Join-Path 'drivers' $relative)
+        $entries.Add((Get-BthPS3SignedFileReportEntryFromPath `
+                    -Category 'Staged drivers & payload' `
+                    -Path $path `
+                    -File ("drivers/$relative" -replace '\\', '/') `
+                    -Action 'existing'))
+    }
+
+    $publisherOwned = @(
+        @{ Path = (Join-Path $SetupRoot 'artifacts\bin\BthPS3CfgUI.exe'); File = 'artifacts/bin/BthPS3CfgUI.exe' }
+        @{ Path = (Join-Path $RepositoryRoot 'BthPS3Installer\nefcon\x64\nefconc.exe'); File = 'BthPS3Installer/nefcon/x64/nefconc.exe' }
+        @{ Path = (Join-Path $RepositoryRoot 'BthPS3Installer\nefcon\x64\nefconw.exe'); File = 'BthPS3Installer/nefcon/x64/nefconw.exe' }
+        @{ Path = (Join-Path $RepositoryRoot 'BthPS3Installer\nefcon\ARM64\nefconc.exe'); File = 'BthPS3Installer/nefcon/ARM64/nefconc.exe' }
+        @{ Path = (Join-Path $RepositoryRoot 'BthPS3Installer\nefcon\ARM64\nefconw.exe'); File = 'BthPS3Installer/nefcon/ARM64/nefconw.exe' }
+        @{ Path = (Join-Path $RepositoryRoot 'BthPS3Installer\nefarius_BthPS3_Updater.exe'); File = 'BthPS3Installer/nefarius_BthPS3_Updater.exe' }
+    )
+    foreach ($item in $publisherOwned) {
+        $entries.Add((Get-BthPS3SignedFileReportEntryFromPath `
+                    -Category 'Staged drivers & payload' `
+                    -Path $item.Path `
+                    -File $item.File `
+                    -Action 'existing'))
+    }
+
+    return @($entries)
+}
+
+function Get-BthPS3DirectorySignedFileEntries {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Directory,
+
+        [Parameter(Mandatory)]
+        [string] $Category,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]] $FreshlySignedFiles
+    )
+
+    $fresh = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in @($FreshlySignedFiles)) {
+        if (-not [string]::IsNullOrWhiteSpace($path)) {
+            [void]$fresh.Add([IO.Path]::GetFullPath($path))
+            [void]$fresh.Add([IO.Path]::GetFileName($path))
+        }
+    }
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    $files = @(Get-ChildItem -LiteralPath $Directory -File | Where-Object { $_.Extension -match '^\.(exe|dll)$' })
+    foreach ($file in $files) {
+        $action = if ($fresh.Contains($file.FullName) -or $fresh.Contains($file.Name)) { 'signed' } else { 'existing' }
+        $entries.Add((Get-BthPS3SignedFileReportEntryFromPath `
+                    -Category $Category `
+                    -Path $file.FullName `
+                    -File $file.Name `
+                    -Action $action))
+    }
+
+    return @($entries)
+}
+
+function Get-BthPS3SfxCaPackageSignedFileEntries {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Paths,
+
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]] $FreshlySignedFiles
+    )
+
+    $fresh = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in @($FreshlySignedFiles)) {
+        if (-not [string]::IsNullOrWhiteSpace($path)) {
+            [void]$fresh.Add([IO.Path]::GetFullPath($path))
+            [void]$fresh.Add([IO.Path]::GetFileName($path))
+        }
+    }
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($path in @($Paths)) {
+        $full = [IO.Path]::GetFullPath($path)
+        $action = if ($fresh.Contains($full) -or $fresh.Contains([IO.Path]::GetFileName($full))) { 'signed' } else { 'existing' }
+        $entries.Add((Get-BthPS3SignedFileReportEntryFromPath `
+                    -Category 'Embedded MSI PE streams & SfxCA cabinet contents' `
+                    -Path $full `
+                    -File ([IO.Path]::GetFileName($full)) `
+                    -Action $action))
+    }
+
+    return @($entries)
 }

@@ -91,6 +91,105 @@ Assert-Throws {
         -Path 'setup.msi'
 } 'unsigned-identity MSI signer rejected'
 
+$publisherCert = New-TestPublisherCertificate `
+    -SimpleName 'Nefarius Software Solutions e.U.' `
+    -Subject 'CN=Nefarius Software Solutions e.U., O=Nefarius Software Solutions e.U.'
+$wixCert = New-TestPublisherCertificate `
+    -SimpleName 'WiX Toolset (.NET Foundation)' `
+    -Subject 'CN=WiX Toolset (.NET Foundation), O=WiX Toolset (.NET Foundation)'
+$unknownCert = New-TestPublisherCertificate `
+    -SimpleName 'Some Other Signer' `
+    -Subject 'CN=Some Other Signer'
+
+Assert-True (Test-BthPS3IsAllowlistedWixExtensionSigner -Certificate $wixCert) 'allowlists WiX Toolset signer by simple name'
+Assert-True (-not (Test-BthPS3IsAllowlistedWixExtensionSigner -Certificate $publisherCert)) 'publisher is not treated as the WiX extension signer'
+Assert-True (-not (Test-BthPS3IsAllowlistedWixExtensionSigner -Certificate (New-TestPublisherCertificate `
+                -SimpleName 'Evil Corp' `
+                -Subject 'CN=Evil Corp, OU=WiX Toolset (.NET Foundation)'))) 'rejects WiX subject substring that is not the simple name'
+
+Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'MsiEmbeddedUI' -StreamName 'WixSharp_EmbeddedUI_Asm' `
+    -Certificate $publisherCert -HasSfxCaCabinet
+Write-Output 'PASS MsiEmbeddedUI with publisher signer and cabinet is accepted'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'MsiEmbeddedUI' -StreamName 'WixSharp_EmbeddedUI_Asm' `
+        -Certificate $wixCert -HasSfxCaCabinet
+} 'MsiEmbeddedUI rejects WiX Toolset signer'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'MsiEmbeddedUI' -StreamName 'WixSharp_EmbeddedUI_Asm' `
+        -Certificate $unknownCert -HasSfxCaCabinet
+} 'MsiEmbeddedUI rejects unknown signer'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'MsiEmbeddedUI' -StreamName 'WixSharp_EmbeddedUI_Asm' `
+        -Certificate $publisherCert
+} 'MsiEmbeddedUI without an SfxCA cabinet is rejected'
+
+Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'InstallDrivers_File' `
+    -Certificate $publisherCert -HasSfxCaCabinet
+Write-Output 'PASS Binary SfxCA stream with publisher signer is accepted'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'InstallDrivers_File' `
+        -Certificate $wixCert -HasSfxCaCabinet
+} 'Binary SfxCA stream rejects WiX Toolset signer'
+
+Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'WixUiCa_X64' -Certificate $wixCert
+Write-Output 'PASS WixUiCa_X64 with WiX Toolset signer is accepted'
+Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'WixUiCa_X64' -Certificate $publisherCert
+Write-Output 'PASS WixUiCa_X64 with publisher signer is accepted'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'WixUiCa_X64' -Certificate $unknownCert
+} 'WixUiCa_X64 rejects unknown signer'
+Assert-Throws {
+    Assert-BthPS3MsiEmbeddedStreamSigner -TableName 'Binary' -StreamName 'Custom.dll' -Certificate $wixCert
+} 'non-WixUiCa Binary stream rejects WiX Toolset signer'
+
+$summary = Format-BthPS3SignedFilesSummary -Entries @(
+    [pscustomobject]@{
+        Category = 'Staged drivers & payload'
+        File     = 'drivers/BthPS3/x64/BthPS3.sys'
+        Action   = 'existing'
+        Signer   = 'Nefarius Software Solutions e.U.'
+        Sha256   = ''
+    }
+    [pscustomobject]@{
+        Category = 'Installer assemblies'
+        File     = 'Nefarius.BthPS3.Shared.dll'
+        Action   = 'signed'
+        Signer   = 'Nefarius Software Solutions e.U.'
+        Sha256   = ''
+    }
+    [pscustomobject]@{
+        Category = 'Installer assemblies'
+        File     = 'System.Memory.dll'
+        Action   = 'existing'
+        Signer   = '.NET'
+        Sha256   = ''
+    }
+    [pscustomobject]@{
+        Category = 'Embedded MSI PE streams & SfxCA cabinet contents'
+        File     = 'Binary/WixUiCa_X64'
+        Action   = 'existing'
+        Signer   = 'WiX Toolset (.NET Foundation)'
+        Sha256   = ''
+    }
+    [pscustomobject]@{
+        Category = 'Final MSI'
+        File     = 'Nefarius_BthPS3_Drivers_x64_arm64_v3.2.1.msi'
+        Action   = 'signed'
+        Signer   = 'Nefarius Software Solutions e.U.'
+        Sha256   = 'abc123'
+    }
+)
+Assert-True ($summary.Contains('# Signed files')) 'summary includes the signed-files heading'
+Assert-True ($summary.Contains('## Staged drivers & payload (1)')) 'summary includes staged payload section'
+Assert-True ($summary.Contains('## Installer assemblies (2)')) 'summary includes installer assemblies section'
+Assert-True ($summary.Contains('## Embedded MSI PE streams & SfxCA cabinet contents (1)')) 'summary includes embedded MSI section'
+Assert-True ($summary.Contains('## Final MSI (1)')) 'summary includes final MSI section'
+Assert-True ($summary.Contains('Nefarius.BthPS3.Shared.dll')) 'summary lists a freshly signed installer assembly'
+Assert-True ($summary.Contains('| signed |')) 'summary marks freshly signed files'
+Assert-True ($summary.Contains('| existing |')) 'summary marks already signed files'
+Assert-True ($summary.Contains('WiX Toolset (.NET Foundation)')) 'summary includes the WiX Toolset signer'
+Assert-True ($summary.Contains('abc123')) 'summary includes the final MSI SHA-256'
+
 $identity = ConvertTo-BthPS3SetupReleaseIdentity -DriverTag 'v2.12.0'
 Assert-Equal $identity.DriverTag 'v2.12.0' 'identity tag'
 Assert-Equal $identity.SetupVersion '2.12.0' 'identity setup version'
@@ -383,6 +482,7 @@ try {
     Assert-True (-not (Test-BthPS3IsPeImage -Path $mzFile)) 'MZ header alone is not a PE image'
     Assert-True (-not (Test-BthPS3IsPeImage -Path $textFile)) 'bitmap is not a PE image'
     Assert-True (-not (Test-BthPS3AuthenticodeExtension -Path $peFile)) 'extensionless image needs an Authenticode probe copy'
+    Assert-Throws { Assert-BthPS3SfxCaContentsSigned -Path $peFile -RequireCabinet } 'SfxCA package without a cabinet is rejected when required'
 
     $cabBytes = [IO.File]::ReadAllBytes($cab)
     $withTrailer = New-Object byte[] ($cabBytes.Length + 48)

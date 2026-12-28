@@ -93,7 +93,7 @@ class Build : NukeBuild
             foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building DMF DmfK {Configuration} | {Platform}", config, platform);
-                MSBuild(s => SuppressWdkAmxIntrinsicWarning(s
+                MSBuild(s => ConfigureNativeToolchain(s
                     .SetProcessToolPath(MSBuildPath)
                     .SetTargetPath(DmfSolution)
                     .SetTargets("DmfK")
@@ -114,7 +114,7 @@ class Build : NukeBuild
             foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building Domito {Configuration} | {Platform}", config, platform);
-                MSBuild(s => SuppressWdkAmxIntrinsicWarning(s
+                MSBuild(s => ConfigureNativeToolchain(s
                     .SetProcessToolPath(MSBuildPath)
                     .SetTargetPath(DomitoSolution)
                     .SetTargets("Build")
@@ -138,7 +138,7 @@ class Build : NukeBuild
                 foreach ((Configuration config, MSBuildTargetPlatform platform) in LocalCombinations())
                 {
                     Log.Information("Compiling main solution {Configuration} | {Platform}", config, platform);
-                    MSBuild(s => SuppressWdkAmxIntrinsicWarning(ApplyVersionStamp(s
+                    MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
                         .SetProcessToolPath(MSBuildPath)
                         .SetTargetPath(Solution)
                         .SetTargets("Rebuild")
@@ -155,7 +155,7 @@ class Build : NukeBuild
 
             MSBuildTargetPlatform ciPlatform = RequireCiPlatform();
             Log.Information("Compiling main solution {Configuration} | {Platform}", Configuration, ciPlatform);
-            MSBuild(s => SuppressWdkAmxIntrinsicWarning(ApplyVersionStamp(s
+            MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
                 .SetProcessToolPath(MSBuildPath)
                 .SetTargetPath(Solution)
                 .SetTargets("Rebuild")
@@ -260,8 +260,14 @@ class Build : NukeBuild
     /// Current x64 MSVC expects five and reports C4392, which /WX promotes to C2220.
     /// ARM64 does not compile that intrinsic. cl.exe reads the CL variable itself.
     /// </summary>
-    static MSBuildSettings SuppressWdkAmxIntrinsicWarning(MSBuildSettings settings)
+    static MSBuildSettings ConfigureNativeToolchain(MSBuildSettings settings)
     {
+        // DMF assigns WindowsTargetPlatformVersion from LatestTargetPlatformVersion.
+        // A global property keeps that assignment from selecting the runner's installed SDK.
+        string sdkVersion = Environment.GetEnvironmentVariable("BTHPS3_WINDOWS_SDK_VERSION");
+        if (!string.IsNullOrWhiteSpace(sdkVersion))
+            settings = settings.SetProperty("WindowsTargetPlatformVersion", sdkVersion);
+
         const string option = "/wd4392";
         string existing = Environment.GetEnvironmentVariable("CL");
         string value = string.IsNullOrWhiteSpace(existing) ? option : $"{existing} {option}";

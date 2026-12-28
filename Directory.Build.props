@@ -1,0 +1,17 @@
+<Project>
+  <!-- Use the portable kits when restored; otherwise use the installed kits. -->
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj'">
+    <BthPS3WindowsKitPackageVersion>10.0.28000.3231</BthPS3WindowsKitPackageVersion>
+    <_BthPS3KitPackages>$(MSBuildThisFileDirectory)packages\</_BthPS3KitPackages>
+  </PropertyGroup>
+  <Import Project="$(_BthPS3KitPackages)Microsoft.Windows.WDK.x64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.WDK.x64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(_BthPS3KitPackages)Microsoft.Windows.WDK.x64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.WDK.x64.props')" />
+  <Import Project="$(_BthPS3KitPackages)Microsoft.Windows.WDK.arm64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.WDK.arm64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'ARM64' and Exists('$(_BthPS3KitPackages)Microsoft.Windows.WDK.arm64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.WDK.arm64.props')" />
+  <Import Project="$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.x64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.x64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props')" />
+  <Import Project="$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.arm64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.arm64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'ARM64' and Exists('$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.arm64.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.arm64.props')" />
+  <Import Project="$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and ('$(Platform)' == 'x64' or '$(Platform)' == 'ARM64') and Exists('$(_BthPS3KitPackages)Microsoft.Windows.SDK.CPP.$(BthPS3WindowsKitPackageVersion)\build\native\Microsoft.Windows.SDK.cpp.props')" />
+</Project>

@@ -136,6 +136,8 @@ Knowledge of how to build and (test-)sign Windows drivers is required for creati
 - [Step 4: Set up and build Microsoft DMF](https://github.com/Microsoft/DMF/blob/master/Dmf/Documentation/Driver%20Module%20Framework.md#simplifying-compilation-and-linking-with-dmf)
 - [Step 5: Set up and build Domito](https://git.nefarius.at/nefarius/Domito#how-to-use)
 
+For x64 and ARM64, you can replace steps 2 and 3 with `nuget restore .\packages.config -PackagesDirectory .\packages` from the repository root, as CI does. The Visual Studio components in step 1 are still required.
+
 Building and signing the setup MSI is CI-only (see [Setup/README.md](Setup/README.md)); no local WiX Toolset install is needed.
 
 You can build individual projects of the solution within Visual Studio.

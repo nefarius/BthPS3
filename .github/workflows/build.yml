@@ -130,6 +130,14 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: 'Cache NuGet packages'
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('BthPS3CfgUI/BthPS3CfgUI.csproj', 'BthPS3Installer/BthPS3Installer.csproj', 'shared/Nefarius.BthPS3.Shared.csproj', 'build/_build.csproj', '.config/dotnet-tools.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
       - name: 'Verify installer bindings and support assemblies'
         if: matrix.platform == 'x64'
         working-directory: BthPS3Installer
@@ -145,77 +153,31 @@ jobs:
           $assemblies = @(Get-BthPS3CustomActionManifestAssemblies -ManifestPath .\obj\ca-support-assemblies.txt)
           Assert-BthPS3CustomActionPackageFiles -PackageFiles $assemblies
 
-      - name: 'Cache Windows kit installer layouts'
-        id: kits-layout
+      - name: 'Cache Windows kit packages'
+        id: kits
         uses: actions/cache@v6
         with:
-          path: |
-            sdk-layout
-            wdk-layout
-          key: windows-kits-28000-v1
+          path: packages
+          key: windows-kits-nuget-v1-${{ hashFiles('packages.config') }}
 
-      - name: 'Download SDK and WDK installer layouts'
-        if: steps.kits-layout.outputs.cache-hit != 'true'
+      - name: 'Restore Windows kit packages'
+        if: steps.kits.outputs.cache-hit != 'true'
+        shell: cmd
+        run: nuget restore .\packages.config -PackagesDirectory .\packages -NonInteractive
+
+      - name: 'Validate Windows kit packages'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function Invoke-KitLayout([string]$Uri, [string]$Name, [string]$Layout) {
-            $bootstrapper = Join-Path $env:RUNNER_TEMP $Name
-            Write-Output "Downloading $Name ..."
-            Invoke-WebRequest -Uri $Uri -OutFile $bootstrapper -UseBasicParsing
-            New-Item -ItemType Directory -Force -Path $Layout | Out-Null
-            $proc = Start-Process -FilePath $bootstrapper -ArgumentList '/layout', $Layout, '/quiet', '/ceip', 'off' -Wait -PassThru
-            if ($proc.ExitCode -notin 0, 3010) {
-              throw "$Name /layout failed with exit $($proc.ExitCode)"
+          [xml]$props = Get-Content -Raw -LiteralPath Directory.Build.props
+          $version = $props.Project.PropertyGroup.BthPS3WindowsKitPackageVersion
+          foreach ($import in $props.Project.Import) {
+            $path = $import.Project.Replace('$(_BthPS3KitPackages)', 'packages\').Replace('$(BthPS3WindowsKitPackageVersion)', $version)
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+              throw "Missing kit package file: $path"
             }
           }
-          Invoke-KitLayout 'https://go.microsoft.com/fwlink/?linkid=2366211' 'winsdksetup.exe' (Join-Path $env:GITHUB_WORKSPACE 'sdk-layout')
-          Invoke-KitLayout 'https://go.microsoft.com/fwlink/?LinkId=2371554' 'wdksetup.exe' (Join-Path $env:GITHUB_WORKSPACE 'wdk-layout')
-
-      - name: 'Install SDK 28000 and WDK 28000'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $inc = 'C:\Program Files (x86)\Windows Kits\10\Include'
-          function Test-WdkHeaders {
-            Get-ChildItem $inc -Directory -ErrorAction SilentlyContinue |
-              Where-Object {
-                (Test-Path (Join-Path $_.FullName 'km\ntifs.h'))
-              } |
-              Select-Object -First 1
-          }
-          $present = Test-WdkHeaders
-          if ($present) {
-            Write-Output "WDK already present ($($present.Name))."
-            return
-          }
-
-          $sdkSetup = Join-Path $env:GITHUB_WORKSPACE 'sdk-layout\winsdksetup.exe'
-          $wdkSetup = Join-Path $env:GITHUB_WORKSPACE 'wdk-layout\wdksetup.exe'
-          if (-not (Test-Path -LiteralPath $sdkSetup)) { throw "SDK layout missing: $sdkSetup" }
-          if (-not (Test-Path -LiteralPath $wdkSetup)) { throw "WDK layout missing: $wdkSetup" }
-
-          Write-Output 'Installing Windows SDK 28000...'
-          $sdkArgs = @(
-            '/features',
-            'OptionId.DesktopCPPx86', 'OptionId.DesktopCPPx64', 'OptionId.DesktopCPParm64',
-            'OptionId.UWPCPP',
-            '/quiet', '/norestart', '/ceip', 'off'
-          )
-          $proc = Start-Process -FilePath $sdkSetup -ArgumentList $sdkArgs -Wait -PassThru
-          Write-Output "SDK installer exit $($proc.ExitCode)"
-          if ($proc.ExitCode -notin 0, 3010) { throw "SDK install failed with exit $($proc.ExitCode)" }
-
-          Write-Output 'Installing WDK 28000...'
-          $proc = Start-Process -FilePath $wdkSetup -ArgumentList '/features', '+', '/quiet', '/norestart', '/ceip', 'off' -Wait -PassThru
-          Write-Output "WDK installer exit $($proc.ExitCode)"
-          if ($proc.ExitCode -notin 0, 3010) { throw "WDK install failed with exit $($proc.ExitCode)" }
-
-          $present = Test-WdkHeaders
-          if (-not $present) {
-            throw 'Kit installers finished but km headers were not found.'
-          }
-          Write-Output "WDK installed ($($present.Name))."
+          Write-Output "Windows SDK/WDK NuGet imports verified ($version)."
 
       - name: 'Resolve cache keys'
         id: cache-keys
@@ -229,14 +191,6 @@ jobs:
           echo "image-version=$imageVersion" >> $env:GITHUB_OUTPUT
           Write-Output "DMF $dmfSha / Domito $domitoSha (ImageVersion=$imageVersion)"
 
-      - name: 'Cache NuGet packages'
-        uses: actions/cache@v6
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ hashFiles('BthPS3CfgUI/BthPS3CfgUI.csproj', 'BthPS3Installer/BthPS3Installer.csproj', 'shared/Nefarius.BthPS3.Shared.csproj', 'build/_build.csproj', '.config/dotnet-tools.json') }}
-          restore-keys: |
-            nuget-${{ runner.os }}-
-
       - name: 'Restore local .NET tools'
         run: dotnet tool restore
 
@@ -245,14 +199,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: DMF/Release/${{ matrix.platform }}
-          key: dmf-v1-${{ matrix.platform }}-${{ steps.cache-keys.outputs.dmf-sha }}-${{ steps.cache-keys.outputs.image-version }}
+          key: dmf-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.dmf-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
 
       - name: 'Cache Domito libraries'
         id: domito-cache
         uses: actions/cache@v6
         with:
           path: Domito/lib/${{ matrix.platform }}/Release
-          key: domito-v1-${{ matrix.platform }}-${{ steps.cache-keys.outputs.domito-sha }}-${{ steps.cache-keys.outputs.image-version }}
+          key: domito-v2-${{ matrix.platform }}-${{ steps.cache-keys.outputs.domito-sha }}-${{ steps.cache-keys.outputs.image-version }}-${{ hashFiles('packages.config', 'Directory.Build.props') }}
 
       - name: 'Resolve cached build targets'
         id: cached-build-targets

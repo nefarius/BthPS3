@@ -89,7 +89,57 @@ $generated = @"
 "@
 Assert-True (Test-BthPS3GeneratedNotesHavePullRequests -GeneratedNotes $generated) 'detects PR lines'
 Assert-True (-not (Test-BthPS3GeneratedNotesHavePullRequests -GeneratedNotes "## What's Changed`n")) 'empty generated notes have no PRs'
-Assert-Equal (Get-BthPS3FallbackHighlights -SetupVersion '3.2.0' -PreviousSetupTag 'setup-v3.0.0-r6') '- Packaging or installer-only refresh of v3.2.0 with no additional pull requests since `setup-v3.0.0-r6`.' 'fallback mentions previous tag'
+Assert-Equal (Get-BthPS3FallbackHighlights -SetupVersion '3.2.0' -PreviousSetupTag 'setup-v3.0.0-r6') '- 📦 **Packaging refresh** of v3.2.0 with no additional pull requests since `setup-v3.0.0-r6`.' 'fallback mentions previous tag'
+Assert-Equal (Get-BthPS3FallbackHighlights -SetupVersion '3.2.0' -PreviousSetupTag '') '- 📦 **First packaged release** of v3.2.0.' 'first-release fallback uses prefix emoji'
+
+$prompt = New-BthPS3CopilotHighlightsPrompt -SetupVersion '3.2.0' -GeneratedNotes $generated
+Assert-True ($prompt -match 'MUST start with') 'prompt requires a prefix emoji on every bullet'
+Assert-True ($prompt -match 'Unicode prefix emoji') 'prompt names Unicode prefix emoji'
+Assert-True ($prompt -match ':shortcode:') 'prompt forbids shortcode emoji text'
+Assert-True ($prompt -notmatch '(?i)emoji on bullets is optional') 'prompt no longer treats bullet emoji as optional'
+
+Assert-True (Test-BthPS3StartsWithEmoji -Text '🧭 Improved ETW diagnostics') 'detects supplementary-plane emoji'
+Assert-True (Test-BthPS3StartsWithEmoji -Text '❤️ Safer teardown') 'detects variation-selector emoji'
+Assert-True (Test-BthPS3StartsWithEmoji -Text '✨ Highlights') 'detects BMP dingbat emoji'
+Assert-True (Test-BthPS3StartsWithEmoji -Text '🛠️ Improved troubleshooting') 'detects emoji with variation selector'
+Assert-True (-not (Test-BthPS3StartsWithEmoji -Text 'Improved ETW diagnostics')) 'plain text is not an emoji prefix'
+Assert-True (-not (Test-BthPS3StartsWithEmoji -Text '**Improved ETW diagnostics**')) 'bold lead-in is not an emoji prefix'
+Assert-True (-not (Test-BthPS3StartsWithEmoji -Text '`nefcon` update')) 'inline code is not an emoji prefix'
+Assert-True (-not (Test-BthPS3StartsWithEmoji -Text '(note) still text')) 'punctuation is not an emoji prefix'
+Assert-True (-not (Test-BthPS3StartsWithEmoji -Text '')) 'empty text is not an emoji prefix'
+
+$plainBullets = Format-BthPS3HighlightsBulletEmoji -Highlights @"
+This release focuses on diagnostics.
+
+- Improved ETW diagnostics
+- Cleaner idle-settings logging
+
+Overall, this update is easier to diagnose.
+"@
+Assert-True ($plainBullets -match '(?m)^- 🔧 Improved ETW diagnostics$') 'plain dash bullet receives default wrench emoji'
+Assert-True ($plainBullets -match '(?m)^- 🔧 Cleaner idle-settings logging$') 'second plain bullet receives default wrench emoji'
+Assert-True ($plainBullets -match '(?m)^This release focuses on diagnostics\.$') 'intro paragraph is left untouched'
+Assert-True ($plainBullets -match '(?m)^Overall, this update is easier to diagnose\.$') 'closing paragraph is left untouched'
+
+$emojiBullets = Format-BthPS3HighlightsBulletEmoji -Highlights @"
+- 🧭 **Improved ETW diagnostics** for Bluetooth connections.
+- 🔗 **Added correlatable tracing events**.
+"@
+Assert-Equal $emojiBullets @"
+- 🧭 **Improved ETW diagnostics** for Bluetooth connections.
+- 🔗 **Added correlatable tracing events**.
+"@ 'already prefixed bullets are preserved without a second emoji'
+
+$mixedBullets = Format-BthPS3HighlightsBulletEmoji -Highlights @"
+- 🧭 **Improved ETW diagnostics** for Bluetooth connections.
+- Cleaner idle-settings logging
+* 🛠️ **Improved troubleshooting data**
+* Fixed installer text layout
+"@
+Assert-True ($mixedBullets -match '(?m)^- 🧭 \*\*Improved ETW diagnostics\*\* for Bluetooth connections\.$') 'mixed list keeps an existing dash-bullet emoji'
+Assert-True ($mixedBullets -match '(?m)^- 🔧 Cleaner idle-settings logging$') 'mixed list prefixes only the missing dash bullet'
+Assert-True ($mixedBullets -match '(?m)^\* 🛠️ \*\*Improved troubleshooting data\*\*$') 'mixed list keeps an existing star-bullet emoji'
+Assert-True ($mixedBullets -match '(?m)^\* 🔧 Fixed installer text layout$') 'mixed list prefixes only the missing star bullet'
 
 $ok = Assert-BthPS3HighlightsMarkdown -Highlights @"
 ## ✨ Highlights
@@ -101,6 +151,15 @@ This release focuses on diagnostics.
 "@
 Assert-True ($ok -match 'Improved ETW diagnostics') 'accepts typical highlights'
 Assert-True ($ok -notmatch '✨ Highlights') 'strips highlights heading'
+Assert-True ($ok -match '(?m)^- 🔧 Improved ETW diagnostics$') 'assert auto-prepends a prefix emoji to plain bullets'
+Assert-True ($ok -match '(?m)^- 🔧 Cleaner idle-settings logging$') 'assert auto-prepends a prefix emoji to every plain bullet'
+
+$alreadyPrefixed = Assert-BthPS3HighlightsMarkdown -Highlights @"
+- 🧭 **Improved ETW diagnostics** for Bluetooth connections.
+- 🔗 **Added correlatable tracing events**.
+"@
+Assert-True ($alreadyPrefixed -match '(?m)^- 🧭 \*\*Improved ETW diagnostics\*\*') 'assert keeps an existing prefix emoji'
+Assert-True ($alreadyPrefixed -notmatch '🔧') 'assert does not add a default emoji when one is already present'
 
 Assert-Throws { Assert-BthPS3HighlightsMarkdown -Highlights '' } 'empty highlights rejected'
 Assert-Throws { Assert-BthPS3HighlightsMarkdown -Highlights 'Just a sentence.' } 'highlights require a bullet'
@@ -139,8 +198,19 @@ try {
         -HighlightsProvider { '- From provider' }
     Assert-Equal $notes.PreviousSetupTag 'setup-v3.0.0-r6' 'generator selects previous setup tag'
     Assert-Equal $notes.Title 'BthPS3 Bluetooth Drivers v3.2.0' 'generator title'
-    Assert-True ($notes.Body -match '- From provider') 'injectable highlights used when PRs exist'
+    Assert-True ($notes.Body -match '- 🔧 From provider') 'plain provider bullets receive a prefix emoji'
     Assert-True ($notes.WhatsChanged -match 'setup-v3.0.0-r6') 'generate-notes receives previous tag'
+
+    $emojiNotes = New-BthPS3ReleaseNotes `
+        -SetupVersion '3.2.0' `
+        -SetupTag 'setup-v3.2.0' `
+        -Repository 'nefarius/BthPS3' `
+        -TemplatePath $templatePath `
+        -SetupTags $tags `
+        -GenerateNotes { param($Repository, $SetupTag, $Previous) "$Repository $SetupTag $Previous`n* Title by @user in https://github.com/nefarius/BthPS3/pull/1" } `
+        -HighlightsProvider { '- 🧭 **Improved ETW diagnostics** for Bluetooth connections.' }
+    Assert-True ($emojiNotes.Body -match '- 🧭 \*\*Improved ETW diagnostics\*\* for Bluetooth connections\.') 'emoji-prefixed provider bullets are preserved'
+    Assert-True ($emojiNotes.Highlights -notmatch '🔧') 'emoji-prefixed provider bullets are not given a second emoji'
 
     $fallbackNotes = New-BthPS3ReleaseNotes `
         -SetupVersion '3.2.0' `
@@ -151,6 +221,7 @@ try {
         -GenerateNotes { "## What's Changed" } `
         -HighlightsProvider { throw 'Copilot should not run when there are no PRs' }
     Assert-True ($fallbackNotes.Highlights -match 'no additional pull requests') 'empty PR history uses fallback highlights'
+    Assert-True ($fallbackNotes.Highlights -match '📦 \*\*Packaging refresh\*\*') 'fallback highlights include a prefix emoji'
 
     $repoRootTemplate = Join-Path (Split-Path -Parent $here) '.github\release-notes.md'
     $fromRepo = Get-BthPS3ReleaseNotesTemplate -Path $repoRootTemplate

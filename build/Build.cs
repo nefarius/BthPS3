@@ -90,7 +90,7 @@ class Build : FalloutBuild
         {
             Log.Information("DMF solution path: {DmfSolution}", DmfSolution);
 
-            foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
+            foreach ((Configuration config, string platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building DMF DmfK {Configuration} | {Platform}", config, platform);
                 MSBuild(s => ConfigureNativeToolchain(s
@@ -98,7 +98,7 @@ class Build : FalloutBuild
                     .SetTargetPath(DmfSolution)
                     .SetTargets("DmfK")
                     .SetConfiguration(config)
-                    .SetTargetPlatform(platform)
+                    .SetProperty("Platform", platform)
                     .SetMaxCpuCount(Environment.ProcessorCount)
                     .SetNodeReuse(IsLocalBuild)
                     .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -111,7 +111,7 @@ class Build : FalloutBuild
         {
             Log.Information("Domito solution path: {DomitoSolution}", DomitoSolution);
 
-            foreach ((Configuration config, MSBuildTargetPlatform platform) in CiOrLocalCombinations())
+            foreach ((Configuration config, string platform) in CiOrLocalCombinations())
             {
                 Log.Information("Building Domito {Configuration} | {Platform}", config, platform);
                 MSBuild(s => ConfigureNativeToolchain(s
@@ -119,7 +119,7 @@ class Build : FalloutBuild
                     .SetTargetPath(DomitoSolution)
                     .SetTargets("Build")
                     .SetConfiguration(config)
-                    .SetTargetPlatform(platform)
+                    .SetProperty("Platform", platform)
                     .SetMaxCpuCount(Environment.ProcessorCount)
                     .SetNodeReuse(IsLocalBuild)
                     .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -135,7 +135,7 @@ class Build : FalloutBuild
         {
             if (IsLocalBuild)
             {
-                foreach ((Configuration config, MSBuildTargetPlatform platform) in LocalCombinations())
+                foreach ((Configuration config, string platform) in LocalCombinations())
                 {
                     Log.Information("Compiling main solution {Configuration} | {Platform}", config, platform);
                     MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
@@ -143,7 +143,7 @@ class Build : FalloutBuild
                         .SetTargetPath(Solution)
                         .SetTargets("Rebuild")
                         .SetConfiguration(config)
-                        .SetTargetPlatform(platform)
+                        .SetProperty("Platform", platform)
                         .SetMaxCpuCount(Environment.ProcessorCount)
                         .SetNodeReuse(IsLocalBuild)
                         .SetVerbosity(MSBuildVerbosity.Minimal)
@@ -153,14 +153,14 @@ class Build : FalloutBuild
                 return;
             }
 
-            MSBuildTargetPlatform ciPlatform = RequireCiPlatform();
+            string ciPlatform = RequireCiPlatform();
             Log.Information("Compiling main solution {Configuration} | {Platform}", Configuration, ciPlatform);
             MSBuild(s => ConfigureNativeToolchain(ApplyVersionStamp(s
                 .SetProcessToolPath(MSBuildPath)
                 .SetTargetPath(Solution)
                 .SetTargets("Rebuild")
                 .SetConfiguration(Configuration)
-                .SetTargetPlatform(ciPlatform)
+                .SetProperty("Platform", ciPlatform)
                 .SetProperty("SignMode", "Off")
                 .SetMaxCpuCount(Environment.ProcessorCount)
                 .SetNodeReuse(IsLocalBuild)
@@ -218,14 +218,15 @@ class Build : FalloutBuild
             Log.Information("Release pipeline tests passed");
         });
 
-    IEnumerable<(Configuration config, MSBuildTargetPlatform platform)> LocalCombinations()
+    // Pass Platform as an MSBuild property because Fallout 10.5.1's platform enum lacks ARM64.
+    IEnumerable<(Configuration config, string platform)> LocalCombinations()
     {
         Configuration[] configs = [Configuration.Debug, Configuration.Release];
-        MSBuildTargetPlatform[] platforms = [MSBuildTargetPlatform.x64, (MSBuildTargetPlatform)"ARM64"];
+        string[] platforms = ["x64", "ARM64"];
         return configs.SelectMany(config => platforms.Select(platform => (config, platform)));
     }
 
-    IEnumerable<(Configuration config, MSBuildTargetPlatform platform)> CiOrLocalCombinations()
+    IEnumerable<(Configuration config, string platform)> CiOrLocalCombinations()
     {
         if (IsLocalBuild)
         {
@@ -235,7 +236,7 @@ class Build : FalloutBuild
         return [(Configuration, RequireCiPlatform())];
     }
 
-    MSBuildTargetPlatform RequireCiPlatform()
+    string RequireCiPlatform()
     {
         if (string.IsNullOrWhiteSpace(TargetPlatform))
         {
@@ -244,12 +245,12 @@ class Build : FalloutBuild
 
         if (string.Equals(TargetPlatform, "ARM64", StringComparison.OrdinalIgnoreCase))
         {
-            return (MSBuildTargetPlatform)"ARM64";
+            return "ARM64";
         }
 
         if (string.Equals(TargetPlatform, "x64", StringComparison.OrdinalIgnoreCase))
         {
-            return MSBuildTargetPlatform.x64;
+            return "x64";
         }
 
         throw new InvalidOperationException($"Unsupported TargetPlatform '{TargetPlatform}'. Use x64 or ARM64.");

@@ -1,0 +1,61 @@
+name: Upstream drift
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-drift
+
+jobs:
+  check:
+    # A branch with an older or experimental manifest must not change the default branch's issue.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify pinned binaries and release assets
+        id: verify
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./build/UpstreamDrift.ps1
+          Assert-BthPS3UpstreamManifestMatchesRepo -RepositoryRoot $PWD
+          Assert-BthPS3UpstreamReleaseAssets -RepositoryRoot $PWD
+
+      - name: Compare pinned tags with the latest releases
+        id: newer
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./build/UpstreamDrift.ps1
+          Get-BthPS3UpstreamDriftReport -RepositoryRoot $PWD
+
+      - name: Sync the upstream drift issue
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_OK: ${{ steps.verify.outcome == 'success' }}
+          NEWER_OK: ${{ steps.newer.outcome == 'success' }}
+          NEWER: ${{ steps.newer.outputs.newer }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./build/UpstreamDrift.ps1
+          Sync-BthPS3UpstreamDriftIssue -Repository $env:GITHUB_REPOSITORY `
+            -VerifyOK ($env:VERIFY_OK -eq 'true') -NewerOK ($env:NEWER_OK -eq 'true') `
+            -Newer $env:NEWER -RunUrl "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"

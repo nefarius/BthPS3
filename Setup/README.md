@@ -74,3 +74,22 @@ It refuses to change a release that has already been published.
 
 Do not re-sign Microsoft-attested `.sys` files. Attestation adds the Microsoft
 signature; appending another publisher signature is incorrect.
+
+## Updating bundled tools
+
+The **Upstream drift** workflow checks the vicius and nefcon pins every Monday
+at 06:00 UTC and can also be run manually from `master`. It opens or updates
+one `Upstream drift` issue when a pin differs from the latest stable release
+or verification fails, and closes it after a clean check. It never replaces
+binaries or publishes a setup.
+
+1. Download the official release archives and verify their SHA-256 digests.
+2. Replace the existing Git LFS binaries with the corresponding signed archive
+   entries: packed x64 vicius (shared by both targets), and the x64 and ARM64
+   console and GUI builds of nefcon. Verify the PE architectures, file
+   versions, and Authenticode publisher.
+3. Update the release tags, asset names and digests, and file hashes and sizes
+   in [`upstream-binaries.json`](../BthPS3Installer/upstream-binaries.json).
+   Commit the manifest and binaries together. `pwsh -NoProfile -File
+   build/UpstreamDrift.Tests.ps1` checks parity offline, including in an LFS
+   pointer-only checkout.

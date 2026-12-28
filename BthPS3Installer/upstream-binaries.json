@@ -1,0 +1,52 @@
+{
+  "releases": [
+    {
+      "owner": "nefarius",
+      "repo": "vicius",
+      "tag": "v1.20.1",
+      "asset": "vicius-x64.zip",
+      "assetSha256": "264669ec480264f36bb425dd81d51e6402f61d68d9177522f914aa9fcdfca806",
+      "files": [
+        {
+          "path": "BthPS3Installer/nefarius_BthPS3_Updater.exe",
+          "archiveEntry": "example_Demo_Updater_packed.exe",
+          "sha256": "993d15001563cb5c8fe2976819ff2e0ddcfe93be0235532f61d20d94cd8cedbe",
+          "size": 2758008
+        }
+      ]
+    },
+    {
+      "owner": "nefarius",
+      "repo": "nefcon",
+      "tag": "v1.21.1",
+      "asset": "nefcon_v1.21.1.zip",
+      "assetSha256": "28292f4b1417484db6ad23c47ffc18ea99d3de3bdb3bbbe60c8ed11703a3780a",
+      "files": [
+        {
+          "path": "BthPS3Installer/nefcon/x64/nefconc.exe",
+          "archiveEntry": "x64/nefconc.exe",
+          "sha256": "6aae68269fc7bf3c2ec7b932b7d36248200e1f421513d6770e5f85debc89588a",
+          "size": 1061240
+        },
+        {
+          "path": "BthPS3Installer/nefcon/x64/nefconw.exe",
+          "archiveEntry": "x64/nefconw.exe",
+          "sha256": "3692da23cbf36d74e42c02713d4d7d250251eaa3c4d503b613444cceac687223",
+          "size": 1013624
+        },
+        {
+          "path": "BthPS3Installer/nefcon/ARM64/nefconc.exe",
+          "archiveEntry": "ARM64/nefconc.exe",
+          "sha256": "ebe0ab0fc897a8d3fb99b2be6adb70d018c762c40451a9a8b24e14d5a01419fc",
+          "size": 1066872
+        },
+        {
+          "path": "BthPS3Installer/nefcon/ARM64/nefconw.exe",
+          "archiveEntry": "ARM64/nefconw.exe",
+          "sha256": "8402d0dc96eae754e22aa5c769c585f8cb23f9aff8f3958139721a9a97aaea74",
+          "size": 1010552
+        }
+      ]
+    }
+  ]
+}

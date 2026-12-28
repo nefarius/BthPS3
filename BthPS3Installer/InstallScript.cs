@@ -34,6 +34,41 @@ internal class InstallScript
 
     private static void Main(string[] args)
     {
+        bool buildCmd = false;
+        bool verifyBindings = false;
+        foreach (string arg in args)
+        {
+            if (string.Equals(arg, "--build-cmd", StringComparison.OrdinalIgnoreCase))
+            {
+                buildCmd = true;
+            }
+            else if (string.Equals(arg, "--verify-bindings", StringComparison.OrdinalIgnoreCase))
+            {
+                verifyBindings = true;
+            }
+            else
+            {
+                throw new ArgumentException($"Unknown installer argument '{arg}'.");
+            }
+        }
+
+        if (verifyBindings)
+        {
+            if (buildCmd)
+            {
+                throw new ArgumentException("--verify-bindings and --build-cmd cannot be combined.");
+            }
+
+            RequireMatchingBindingRedirects();
+            GetCustomActionSupportAssemblies();
+            return;
+        }
+
+        BuildInstaller(buildCmd);
+    }
+
+    private static void BuildInstaller(bool buildCmd)
+    {
         Version version = Version.Parse(BuildVariables.SetupVersion);
 
         string driverPath = Path.Combine(DriversRoot, @"BthPS3\x64\BthPS3.sys");
@@ -333,18 +368,6 @@ internal class InstallScript
         }
 
         RequireMatchingBindingRedirects();
-
-        bool buildCmd = false;
-        foreach (string arg in args)
-        {
-            if (string.Equals(arg, "--build-cmd", StringComparison.OrdinalIgnoreCase))
-            {
-                buildCmd = true;
-                continue;
-            }
-
-            throw new ArgumentException($"Unknown installer argument '{arg}'.");
-        }
 
         if (buildCmd)
         {

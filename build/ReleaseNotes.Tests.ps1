@@ -116,10 +116,10 @@ This release focuses on diagnostics.
 
 Overall, this update is easier to diagnose.
 "@
-Assert-True ($plainBullets -match '(?m)^- 🔧 Improved ETW diagnostics$') 'plain dash bullet receives default wrench emoji'
-Assert-True ($plainBullets -match '(?m)^- 🔧 Cleaner idle-settings logging$') 'second plain bullet receives default wrench emoji'
-Assert-True ($plainBullets -match '(?m)^This release focuses on diagnostics\.$') 'intro paragraph is left untouched'
-Assert-True ($plainBullets -match '(?m)^Overall, this update is easier to diagnose\.$') 'closing paragraph is left untouched'
+Assert-True ($plainBullets -match '(?m)^- 🔧 Improved ETW diagnostics\r?$') 'plain dash bullet receives default wrench emoji'
+Assert-True ($plainBullets -match '(?m)^- 🔧 Cleaner idle-settings logging\r?$') 'second plain bullet receives default wrench emoji'
+Assert-True ($plainBullets -match '(?m)^This release focuses on diagnostics\.\r?$') 'intro paragraph is left untouched'
+Assert-True ($plainBullets -match '(?m)^Overall, this update is easier to diagnose\.\r?$') 'closing paragraph is left untouched'
 
 $emojiBullets = Format-BthPS3HighlightsBulletEmoji -Highlights @"
 - 🧭 **Improved ETW diagnostics** for Bluetooth connections.
@@ -136,10 +136,10 @@ $mixedBullets = Format-BthPS3HighlightsBulletEmoji -Highlights @"
 * 🛠️ **Improved troubleshooting data**
 * Fixed installer text layout
 "@
-Assert-True ($mixedBullets -match '(?m)^- 🧭 \*\*Improved ETW diagnostics\*\* for Bluetooth connections\.$') 'mixed list keeps an existing dash-bullet emoji'
-Assert-True ($mixedBullets -match '(?m)^- 🔧 Cleaner idle-settings logging$') 'mixed list prefixes only the missing dash bullet'
-Assert-True ($mixedBullets -match '(?m)^\* 🛠️ \*\*Improved troubleshooting data\*\*$') 'mixed list keeps an existing star-bullet emoji'
-Assert-True ($mixedBullets -match '(?m)^\* 🔧 Fixed installer text layout$') 'mixed list prefixes only the missing star bullet'
+Assert-True ($mixedBullets -match '(?m)^- 🧭 \*\*Improved ETW diagnostics\*\* for Bluetooth connections\.\r?$') 'mixed list keeps an existing dash-bullet emoji'
+Assert-True ($mixedBullets -match '(?m)^- 🔧 Cleaner idle-settings logging\r?$') 'mixed list prefixes only the missing dash bullet'
+Assert-True ($mixedBullets -match '(?m)^\* 🛠️ \*\*Improved troubleshooting data\*\*\r?$') 'mixed list keeps an existing star-bullet emoji'
+Assert-True ($mixedBullets -match '(?m)^\* 🔧 Fixed installer text layout\r?$') 'mixed list prefixes only the missing star bullet'
 
 $ok = Assert-BthPS3HighlightsMarkdown -Highlights @"
 ## ✨ Highlights

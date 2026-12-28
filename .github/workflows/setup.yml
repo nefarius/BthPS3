@@ -7,6 +7,10 @@ on:
         description: 'Driver release tag whose artifacts to embed (vMAJOR.MINOR.PATCH)'
         required: true
         type: string
+      validation-only:
+        description: 'Build and verify the signed MSI without tagging, drafting a release, or mirroring'
+        type: boolean
+        default: false
 
 concurrency:
   group: setup-${{ inputs.driver-tag }}
@@ -440,6 +444,7 @@ jobs:
   tag:
     name: 'Create setup tag'
     needs: [resolve, build]
+    if: ${{ !inputs.validation-only }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

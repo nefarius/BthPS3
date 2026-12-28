@@ -130,6 +130,21 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: 'Verify installer bindings and support assemblies'
+        if: matrix.platform == 'x64'
+        working-directory: BthPS3Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build -c Release .\BthPS3Installer.csproj
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & .\bin\Release\net48\BthPS3Installer.exe --verify-bindings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          . ..\build\SetupRelease.ps1
+          $assemblies = @(Get-BthPS3CustomActionManifestAssemblies -ManifestPath .\obj\ca-support-assemblies.txt)
+          Assert-BthPS3CustomActionPackageFiles -PackageFiles $assemblies
+
       - name: 'Cache Windows kit installer layouts'
         id: kits-layout
         uses: actions/cache@v6
@@ -268,7 +283,7 @@ jobs:
           dotnet vpatch --stamp-version "%BUILD_VERSION%" --target-file ".\BthPS3Util\BthPS3Util.rc" --resource.file-version --resource.product-version
 
       - name: 'Test release pipeline'
-        if: matrix.platform == 'x64' && needs.version.outputs.is-release == 'true'
+        if: matrix.platform == 'x64' && (github.event_name == 'pull_request' || needs.version.outputs.is-release == 'true')
         shell: cmd
         run: .\build.cmd TestReleasePipeline
 

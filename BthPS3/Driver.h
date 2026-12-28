@@ -45,6 +45,7 @@
 #include <wdf.h>
 #include <initguid.h>
 #include <devpkey.h>
+#include <ntintsafe.h>
 #include <ntimage.h>
 #include <bcrypt.h>
 #include <Domito.h>

@@ -278,6 +278,7 @@ __pycache__/
 RC*
 **/vcpkg_installed/
 *.msi
+/signed-files-report.json
 *.g.wxs
 *.g.cs
 BthPS3Installer/BthPS3Installer.pdb.upload-error.txt

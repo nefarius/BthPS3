@@ -363,8 +363,8 @@ jobs:
           path: partner-signing-result.json
 
       - name: 'Mirror signed Partner files'
-        # nefarius/AppVeyorArtifactsReceiver@89b6e611c9f1997c3faf8c57401d3c0e557a2dc4 (master as of 2026-09-16, PR #135)
-        uses: nefarius/AppVeyorArtifactsReceiver@89b6e611c9f1997c3faf8c57401d3c0e557a2dc4
+        # Receiver action with bounded artifact discovery and delivery retries (upstream PR #177).
+        uses: nefarius/AppVeyorArtifactsReceiver@094268afa3c929c26139dc70fd0887673d0b5655
         with:
           webhook-url: ${{ secrets.WEBHOOK_URL }}
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -3,17 +3,17 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
-using Nuke.Common;
-using Nuke.Common.IO;
-using Nuke.Common.ProjectModel;
-using Nuke.Common.Tools.MSBuild;
-using Nuke.Common.Tooling;
+using Fallout.Common;
+using Fallout.Common.IO;
+using Fallout.Common.ProjectModel;
+using Fallout.Common.Tools.MSBuild;
+using Fallout.Common.Tooling;
 
 using Serilog;
 
-using static Nuke.Common.Tools.MSBuild.MSBuildTasks;
+using static Fallout.Common.Tools.MSBuild.MSBuildTasks;
 
-class Build : NukeBuild
+class Build : FalloutBuild
 {
     [Parameter("Configuration to build - Default is 'Debug' (local) or 'Release' (server)")]
     readonly Configuration Configuration = IsLocalBuild ? Configuration.Debug : Configuration.Release;
@@ -42,7 +42,7 @@ class Build : NukeBuild
     static string BuildVersionStamp => Environment.GetEnvironmentVariable("BUILD_VERSION");
 
     /// <summary>
-    /// MSBuild.exe located through vswhere. NUKE's resolver only probes VS2017-VS2022 folders.
+    /// Prefer vswhere to locate MSBuild.exe in custom and prerelease Visual Studio installations.
     /// </summary>
     static string MSBuildPath => s_msBuildPath.Value;
 

@@ -238,7 +238,7 @@ This application benefits from these awesome projects ❤ (in no particular orde
 - [Eleccelerator Wiki - DualShock 3](http://eleccelerator.com/wiki/index.php?title=DualShock_3)
 - [Link Manager Protocol (LMP)](https://www.bluetooth.com/specifications/assigned-numbers/link-manager/)
 - [Nefarius' Domito Library](https://git.nefarius.at/nefarius/Domito)
-- [NUKE Build Automation](https://nuke.build/)
+- [Fallout Build System](https://github.com/Fallout-build/Fallout)
 - [Nefarius.Tools.WDKWhere](https://github.com/nefarius/wdkwhere)
 - [Nefarius.Utilities.Bluetooth](https://github.com/nefarius/Nefarius.Utilities.Bluetooth)
 - [WixSharp (WixSharp) - managed interface for WiX](https://github.com/oleg-shilo/wixsharp)

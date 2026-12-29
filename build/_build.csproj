@@ -11,7 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Fallout.Common" Version="10.5.1" />
+    <PackageReference Include="Fallout.Common" Version="10.5.2" />
     <!-- Override Fallout's transitive version to address GHSA-r5w3-c3gf-w53h. -->
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
